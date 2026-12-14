@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-if "--render" in sys.argv:
+if "--render" in sys.argv or "lk" in sys.argv or "tapir" in sys.argv:
     os.environ.setdefault("MUJOCO_GL", "egl")  # must be set before mujoco is imported
 
 from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
@@ -37,7 +37,7 @@ def overlay(robot, model, u, path):
     draw = ImageDraw.Draw(img)
     obs = robot.observe(noise=False)
     pred = model.predict_pixels(u)[0]
-    for i in np.flatnonzero(model.point_link != 0):
+    for i in np.flatnonzero(model.point_link > 0):
         x, y = obs[i]
         draw.ellipse([x - 3, y - 3, x + 3, y + 3], outline=(40, 220, 90))
         x, y = pred[i]
@@ -55,6 +55,13 @@ def main():
     ap.add_argument("--random-cmds", type=int, default=40)
     ap.add_argument("--render", action="store_true", help="save overlay images (needs MUJOCO_GL=egl)")
     ap.add_argument("--out", default="outputs")
+    ap.add_argument("--tracker", choices=["oracle", "lk", "tapir"], default="oracle",
+                    help="oracle = simulator point positions; lk / tapir = track points in rendered video")
+    ap.add_argument("--checkpoint", default="checkpoints/bootstapir_checkpoint_v2.pt", help="TAPIR weights")
+    ap.add_argument("--max-points", type=int, default=150)
+    ap.add_argument("--known-focal", action="store_true", help="use the true focal length (a calibrated camera)")
+    ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit (scipy least_squares)")
+    ap.add_argument("--f-scale", type=float, default=2.0, help="pixel error where the robust loss starts to flatten")
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
@@ -67,13 +74,31 @@ def main():
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
-    tracks = collect(robot, cmds)
-    print(f"[1/5] excitation: {len(cmds)} commands, {tracks.shape[1]} tracked points")
+    tstats, visible = {}, None
+    if args.tracker == "oracle":
+        tracks = collect(robot, cmds)
+    else:
+        from selfmodel.perception.pipeline import collect_video_tracks
 
-    st = discover(tracks, sweeps, home)
+        cache = Path(args.out) / "cache" / f"seed{args.seed}_j{n}_s{args.slide_prob}_{args.tracker}_c{len(cmds)}.npz"
+        if cache.exists():  # tracking is the slow part; reuse it when only the fit changes
+            z = np.load(cache, allow_pickle=True)
+            tracks, visible, tstats = z["tracks"], z["visible"], z["stats"].item()
+            robot.set_points(z["local"], z["link"])
+        else:
+            tracks, visible, tstats = collect_video_tracks(robot, cmds, args.tracker, args.checkpoint, args.max_points)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(cache, tracks=tracks, visible=visible, stats=tstats, local=robot.local_pts, link=robot.true_link)
+        print(f"      {args.tracker} tracker: {tstats['frames']} video frames, {tstats['visible_frac']:.0%} of "
+              f"observations visible, error vs true points median {tstats['err_median_px']:.2f} px, "
+              f"90th percentile {tstats['err_p90_px']:.2f} px")
+    print(f"[1/5] excitation: {len(cmds)} commands, {tracks.shape[1]} tracked points ({args.tracker})")
+
+    st = discover(tracks, sweeps, home, visible=visible)
     print(f"[2/5] structure: {len(st.link_signature)} links, parent channel per channel {st.channel_parent.tolist()}")
 
-    model = identify(tracks, cmds, sweeps, st, (cam["width"], cam["height"]), rng)
+    model = identify(tracks, cmds, sweeps, st, (cam["width"], cam["height"]), rng, visible=visible,
+                     loss=args.loss, f_scale=args.f_scale, focal=float(cam["K"][0, 0]) if args.known_focal else None)
     print(f"[3/5] fit done in {time.time() - t0:.0f} s")
 
     gt = robot.ground_truth()
@@ -107,7 +132,7 @@ def main():
 
     if args.render:
         overlay(robot, model, rng.uniform(-1, 1, n), out / "overlay.png")
-    json.dump(dict(seed=args.seed, joints=n, geometry=geo, holdout_rms_px=hold, reaching=reach,
+    json.dump(dict(seed=args.seed, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, reaching=reach,
                    dh_vs_poe_m=dh_err, gate_pass=gate, seconds=time.time() - t0),
               open(out / "metrics.json", "w"), indent=2)
 

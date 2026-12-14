@@ -96,7 +96,7 @@ class KinematicModel:
 
     def predict_points(self, u: np.ndarray) -> np.ndarray:
         t = lambda a: torch.as_tensor(np.asarray(a, dtype=float))
-        X = move_points(self.types, t(self.w), t(self.p), t(self.g), self.chains, self.point_link,
+        X = move_points(self.types, t(self.w), t(self.p), t(self.g), self.chains, np.maximum(self.point_link, 0),
                         t(np.nan_to_num(self.X0)), t(np.atleast_2d(u)))
         return X.numpy()
 

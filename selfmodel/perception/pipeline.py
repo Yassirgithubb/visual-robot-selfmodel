@@ -1,0 +1,119 @@
+"""Video -> tracks: pick points on the robot, run a tracker, keep the settled frames.
+
+Point selection uses the simulator's segmentation mask as a stand-in for a
+promptable segmenter (SAM 2 family on real video), then picks corners inside it.
+The simulator's depth render gives each chosen point's true 3D position; that is
+used only to score the tracker and the fit, never by the identification itself.
+"""
+
+from __future__ import annotations
+
+import cv2
+import mujoco
+import numpy as np
+
+from ..sim.video import run_video
+from .trackers import LKTracker, TapirTracker
+
+
+def _render(robot, mode):
+    r = robot._renderer or mujoco.Renderer(robot.model, robot.cam["height"], robot.cam["width"])
+    robot._renderer = r
+    if mode == "depth":
+        r.enable_depth_rendering()
+    else:
+        r.enable_segmentation_rendering()
+    r.update_scene(robot.data, camera="cam")
+    out = r.render().copy()
+    r.disable_depth_rendering()
+    r.disable_segmentation_rendering()
+    return out
+
+
+def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3):
+    """Corners on the robot in the home frame. Returns (pixels [P,2], body-local points [P,3], link [P])."""
+    seg = _render(robot, "seg")
+    depth = _render(robot, "depth")
+    geom = seg[..., 0]
+    is_geom = seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)
+    body = np.where(is_geom, robot.model.geom_bodyid[np.clip(geom, 0, None)], 0)
+    mask = (body > 0).astype(np.uint8)
+    mask = cv2.erode(mask, np.ones((5, 5), np.uint8))  # stay off silhouette edges
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    pts = cv2.goodFeaturesToTrack(gray, max_points, 0.001, min_distance, mask=mask, blockSize=5)
+    px = pts.reshape(-1, 2)
+    K, R, t = robot.cam["K"], robot.cam["R_cw"], robot.cam["t_cw"]
+    xi, yi = np.round(px).astype(int).T
+    z = depth[yi, xi]
+    Xc = np.stack([(px[:, 0] - K[0, 2]) / K[0, 0] * z, (px[:, 1] - K[1, 2]) / K[1, 1] * z, z], axis=1)
+    Xw = (Xc - t) @ R  # R is world->camera, so R^T maps back
+    b_ids = body[yi, xi]
+    link = np.array([robot.body_ids.index(b) for b in b_ids])
+    local = np.array([robot.data.xmat[b].reshape(3, 3).T @ (Xw[i] - robot.data.xpos[b]) for i, b in enumerate(b_ids)])
+    return px, local, link
+
+
+def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", checkpoint: str | None = None,
+                         max_points: int = 150, fps: int = 20, move_s: float = 0.8, hold_s: float = 0.5,
+                         average_s: float = 0.3):
+    """Returns tracks [T, P, 2] and visible [T, P] at the settled frames, plus tracker stats.
+
+    The arm holds still for hold_s after each move; tracker output is averaged over the
+    last average_s of the hold, which cuts the tracker's frame-to-frame jitter."""
+    robot.reset()
+    rgb0 = robot.render()
+    px, local, link = select_points(robot, rgb0, max_points)
+    robot.set_points(local, link)
+    per_cmd = int(round(move_s * fps)) + int(round(hold_s * fps))
+    settled = [0] + [k * per_cmd for k in range(1, len(commands))]
+    n_avg = max(1, int(round(average_s * fps)))
+    window = {s: list(range(max(0, s - n_avg + 1), s + 1)) for s in settled}
+    window[0] = [0]
+    keep_set = {f for w in window.values() for f in w}
+    settled_set = set(settled)
+    oracle = {}
+
+    if tracker == "lk":
+        trk = LKTracker()
+        trk.start(rgb0, px)
+        out = {}
+
+        def on_frame(i, rgb):
+            if i > 0:
+                p, a = trk.step(rgb)
+            else:
+                p, a = px.copy(), np.ones(len(px), bool)
+            if i in keep_set:
+                out[i] = (p, a)
+            if i in settled_set:
+                oracle[i] = robot.observe(noise=False)
+    elif tracker == "tapir":
+        trk = TapirTracker(checkpoint)
+        trk.start(rgb0, px)
+
+        def on_frame(i, rgb):
+            if i > 0:
+                trk.step(rgb, i, keep=i in keep_set)
+            if i in settled_set:
+                oracle[i] = robot.observe(noise=False)
+    else:
+        raise ValueError(tracker)
+
+    got = run_video(robot, commands, on_frame, fps=fps, move_s=move_s, hold_s=hold_s)
+    assert list(got) == settled
+    if tracker == "tapir":
+        idx, tr, vis = trk.finish()
+        out = {f: (tr[j], vis[j]) for j, f in enumerate(idx)}
+    tracks, visible = [], []
+    for s in settled:
+        p = np.array([out[f][0] for f in window[s]], dtype=float)
+        v = np.array([out[f][1] for f in window[s]])
+        cnt = v.sum(0)
+        tracks.append(np.where(cnt[:, None] > 0, (p * v[..., None]).sum(0) / np.maximum(cnt, 1)[:, None], p[-1]))
+        visible.append(cnt * 2 > len(window[s]))  # visible in most of the window
+    tracks, visible = np.array(tracks), np.array(visible)
+    orc = np.array([oracle[i] for i in settled])
+    err = np.linalg.norm(tracks - orc, axis=-1)
+    stats = dict(points=len(px), frames=int(got[-1]) + 1, visible_frac=float(visible.mean()),
+                 err_median_px=float(np.median(err[visible])), err_p90_px=float(np.percentile(err[visible], 90)))
+    return tracks, visible, stats

@@ -32,7 +32,7 @@ def random_camera(rng: np.random.Generator, spec: ArmSpec, width=640, height=480
     target = np.array([0.0, 0.0, 0.45 * reach])
     az = rng.uniform(0, 2 * np.pi)
     el = np.deg2rad(rng.uniform(15, 40))
-    dist = rng.uniform(2.4, 3.0) * reach
+    dist = rng.uniform(1.7, 2.1) * reach
     eye = target + dist * np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
     R_cw, t_cw, xyaxes = look_at_camera(eye, target)
     f = (height / 2) / np.tan(np.deg2rad(fovy) / 2)
@@ -76,6 +76,11 @@ class SimRobot:
         self.true_link = np.array(link_of)
         self.body_ids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, f"link{b}") for b in range(self.n + 1)]
         self.reset()
+
+    def set_points(self, local_pts: np.ndarray, link: np.ndarray):
+        """Replace the tracked points (body-local coordinates and link index per point)."""
+        self.local_pts = np.asarray(local_pts, dtype=float)
+        self.true_link = np.asarray(link)
 
     # ----- hidden command model -------------------------------------------------
     def joint_targets(self, u: np.ndarray) -> np.ndarray:

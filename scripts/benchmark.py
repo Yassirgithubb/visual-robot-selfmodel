@@ -18,7 +18,7 @@ def run(seed, args):
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
     cmd = [sys.executable, "-W", "ignore", str(ROOT / "scripts" / "run_demo.py"), "--seed", str(seed),
            "--joints", str(args.joints), "--slide-prob", str(args.slide_prob), "--noise", str(args.noise),
-           "--out", args.out]
+           "--out", args.out, "--tracker", args.tracker, "--checkpoint", args.checkpoint] + args.extra.split()
     p = subprocess.run(cmd, env=env, capture_output=True, text=True)
     f = Path(args.out) / f"seed{seed}" / "metrics.json"
     if p.returncode != 0 or not f.exists():
@@ -34,6 +34,9 @@ def main():
     ap.add_argument("--noise", type=float, default=0.5)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="outputs/bench")
+    ap.add_argument("--tracker", default="oracle")
+    ap.add_argument("--extra", default="", help="extra arguments for run_demo.py, e.g. '--known-focal --loss cauchy'")
+    ap.add_argument("--checkpoint", default="checkpoints/bootstapir_checkpoint_v2.pt")
     args = ap.parse_args()
     a, b = (int(x) for x in args.seeds.split("-"))
     with ThreadPoolExecutor(args.workers) as ex:

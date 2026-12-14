@@ -49,7 +49,7 @@ def geometry_errors(model, gt, structure) -> dict:
 
 def holdout_prediction(model, robot, rng, n: int = 20) -> float:
     """RMS pixel error of predicted vs actual points on commands not used for fitting."""
-    m = model.point_link != 0
+    m = model.point_link > 0
     errs = []
     for _ in range(n):
         u = rng.uniform(-1, 1, len(model.types))

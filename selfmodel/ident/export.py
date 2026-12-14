@@ -43,7 +43,15 @@ def longest_chain(model: KinematicModel) -> list:
 def tip_point_index(model: KinematicModel, chain: list) -> int:
     """Tracked point on the leaf link farthest from the leaf joint axis."""
     leaf = chain[-1]
-    idx = np.flatnonzero([model.chains[l][-1:] == [leaf] for l in model.point_link])
+    ok = np.array([l > 0 and not np.isnan(model.X0[i, 0]) for i, l in enumerate(model.point_link)])
+    # Points on the leaf link; if it has none (e.g. a joint spinning a link about its own
+    # long axis barely moves its surface), fall back to the closest link up the chain.
+    for j in chain[::-1]:
+        idx = np.flatnonzero(ok & np.array([model.chains[max(l, 0)][-1:] == [j] for l in model.point_link]))
+        if len(idx):
+            break
+    else:
+        idx = np.flatnonzero(ok)
     w, p = model.w[leaf], model.p[leaf]
     X = model.X0[idx]
     if model.types[leaf] == "hinge":
@@ -69,7 +77,7 @@ class BaseFrame:
 def base_frame(model: KinematicModel, chain: list) -> BaseFrame:
     r = chain[0]
     z = model.w[r]
-    o = model.p[r] if model.types[r] == "hinge" else model.X0[model.point_link != 0].mean(0)
+    o = model.p[r] if model.types[r] == "hinge" else model.X0[model.point_link > 0].mean(0)
     if len(chain) > 1:
         nxt = chain[1]
         cp = closest_points(o, z, model.p[nxt], model.w[nxt])

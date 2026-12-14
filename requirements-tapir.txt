@@ -1,0 +1,5 @@
+# Optional: TAPIR / BootsTAPIR point tracker (DeepMind tapnet, Apache 2.0)
+# pip install -r requirements-tapir.txt && pip install --no-deps git+https://github.com/google-deepmind/tapnet
+# then: bash scripts/get_tapir_checkpoint.sh
+dm-tree
+einshape

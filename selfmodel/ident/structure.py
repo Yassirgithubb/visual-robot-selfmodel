@@ -15,7 +15,7 @@ import numpy as np
 
 @dataclass
 class Structure:
-    point_link: np.ndarray  # link index per point (0 = static base)
+    point_link: np.ndarray  # link index per point (0 = static base, -1 = could not be placed)
     link_signature: list  # frozenset of channels per link
     link_joint: list  # channel that drives each link (-1 for base)
     channel_parent: np.ndarray  # parent channel per channel (-1 = attached to base)
@@ -24,12 +24,19 @@ class Structure:
 
 
 def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float = 3.0,
-             min_frac: float = 0.03) -> Structure:
+             min_frac: float = 0.03, visible: np.ndarray | None = None) -> Structure:
+    """visible [T, P]: tracker visibility. A point not seen in some channel's sweep cannot be
+    placed and gets link -1 (left out of the fit)."""
     n = len(sweeps)
     P = tracks.shape[1]
+    vis = np.ones(tracks.shape[:2], bool) if visible is None else visible.astype(bool)
     disp = np.zeros((n, P))
+    seen = np.ones(P, bool)
     for k, frames in sweeps.items():
-        disp[k] = np.linalg.norm(tracks[frames] - tracks[home][None], axis=-1).max(axis=0)
+        d = np.linalg.norm(np.nan_to_num(tracks[frames] - tracks[home][None]), axis=-1)
+        d = np.where(vis[frames], d, 0.0)
+        disp[k] = d.max(axis=0)
+        seen &= vis[frames].any(axis=0) & vis[home]
     moved = disp > thresh_px
 
     sigs = [frozenset(np.flatnonzero(moved[:, i]).tolist()) for i in range(P)]
@@ -46,8 +53,9 @@ def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float =
         keep = [frozenset()] + keep
     link_index = {s: i for i, s in enumerate(keep)}
     point_link = np.array([link_index[s] for s in sigs])
+    point_link[~seen] = -1
 
-    n_moved = moved.sum(axis=1)
+    n_moved = moved[:, seen].sum(axis=1)
     link_joint = [-1]
     for s in keep[1:]:
         link_joint.append(min(s, key=lambda k: n_moved[k]))

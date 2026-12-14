@@ -79,15 +79,20 @@ def random_arm(
         offsets.append(d * rng.uniform(0.15, 0.32))
     perm = rng.permutation(n_joints) if shuffle_channels else np.arange(n_joints)
     colors = [rng.uniform(0.2, 0.9, size=3) for _ in range(n_joints + 1)]
-    return ArmSpec(base_height, offsets, joints, radius=0.03, perm=perm, colors=colors)
+    return ArmSpec(base_height, offsets, joints, radius=0.04, perm=perm, colors=colors)
 
 
 def _fmt(v) -> str:
     return " ".join(f"{x:.6f}" for x in np.ravel(v))
 
 
-def to_mjcf(spec: ArmSpec, cameras: list | None = None, width: int = 640, height: int = 480) -> str:
-    """Write the arm as an MJCF string. cameras: list of (name, pos, xyaxes, fovy)."""
+def to_mjcf(spec: ArmSpec, cameras: list | None = None, width: int = 640, height: int = 480,
+            textured: bool = True) -> str:
+    """Write the arm as an MJCF string. cameras: list of (name, pos, xyaxes, fovy).
+
+    textured: give each link a speckle texture. Real robots have edges, screws and labels;
+    plain shaded capsules would give a point tracker nothing to lock on to.
+    """
     cameras = cameras or []
     lines = [
         '<mujoco model="random_arm">',
@@ -96,6 +101,13 @@ def to_mjcf(spec: ArmSpec, cameras: list | None = None, width: int = 640, height
         "  <asset>",
         '    <texture name="grid" type="2d" builtin="checker" rgb1=".25 .26 .28" rgb2=".32 .33 .35" width="256" height="256"/>',
         '    <material name="grid" texture="grid" texrepeat="6 6"/>',
+    ]
+    for i, col in enumerate(spec.colors):
+        dark = 0.35 * np.asarray(col)
+        lines.append(f'    <texture name="tex{i}" type="cube" builtin="flat" mark="random" random="0.4" '
+                     f'rgb1="{_fmt(col)}" markrgb="{_fmt(dark)}" width="32" height="32"/>')
+        lines.append(f'    <material name="mat{i}" texture="tex{i}" texuniform="true" texrepeat="1 1"/>')
+    lines += [
         "  </asset>",
         "  <worldbody>",
         '    <light pos="0 0 3" dir="0 0 -1" diffuse=".8 .8 .8"/>',
@@ -105,18 +117,19 @@ def to_mjcf(spec: ArmSpec, cameras: list | None = None, width: int = 640, height
     for name, pos, xyaxes, fovy in cameras:
         lines.append(f'    <camera name="{name}" pos="{_fmt(pos)}" xyaxes="{_fmt(xyaxes)}" fovy="{fovy}"/>')
     r = spec.radius
+    look = (lambda i: f'material="mat{i}"') if textured else (lambda i: f'rgba="{_fmt(spec.colors[i])} 1"')
     lines.append('    <body name="link0" pos="0 0 0">')
     lines.append(f'      <geom type="cylinder" size="{2.2 * r} {spec.base_height / 2}" pos="0 0 {spec.base_height / 2}" '
-                 f'rgba="{_fmt(spec.colors[0])} 1" contype="0" conaffinity="0"/>')
+                 f'{look(0)} contype="0" conaffinity="0"/>')
     indent = "      "
     for i, js in enumerate(spec.joints):
         pos = spec.offsets[i]
         nxt = spec.offsets[i + 1]
         lines.append(f'{indent}<body name="link{i + 1}" pos="{_fmt(pos)}">')
         lines.append(f'{indent}  <joint name="j{i + 1}" type="{js.type}" axis="{_fmt(js.axis)}" damping="20" armature="0.01"/>')
-        lines.append(f'{indent}  <geom type="sphere" size="{1.4 * r}" rgba="{_fmt(spec.colors[i + 1])} 1" contype="0" conaffinity="0" mass="0.1"/>')
+        lines.append(f'{indent}  <geom type="sphere" size="{1.4 * r}" {look(i + 1)} contype="0" conaffinity="0" mass="0.1"/>')
         lines.append(f'{indent}  <geom type="capsule" fromto="0 0 0 {_fmt(nxt)}" size="{r}" '
-                     f'rgba="{_fmt(spec.colors[i + 1])} 1" contype="0" conaffinity="0" mass="0.3"/>')
+                     f'{look(i + 1)} contype="0" conaffinity="0" mass="0.3"/>')
         indent += "  "
     lines.append(f'{indent}<site name="ee" pos="{_fmt(spec.offsets[-1])}" size="0.01"/>')
     for i in range(spec.n_joints, -1, -1):

@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<robot name="identified_seed0">
+  <!-- Identified from video + commands. Units: metres if scale was set from a known length,
+       otherwise relative units (mean camera distance = 1). Joint value = gain * command. -->
+  <link name="base_link"><visual><geometry><sphere radius="0.1033"/></geometry></visual></link>
+  <link name="link_ch2"><visual><origin xyz="0.06087 0.06980 0.00000" rpy="0.00000 1.57080 0.85364"/><geometry><cylinder radius="0.0688" length="0.18522"/></geometry></visual></link>
+  <joint name="joint_ch2" type="revolute">
+    <!-- command channel 2; gain 1.13966 rad per command unit -->
+    <parent link="base_link"/><child link="link_ch2"/>
+    <origin xyz="0.00000 0.00000 -0.00000" rpy="0 0 0"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.13966" upper="1.13966" effort="10" velocity="2"/>
+  </joint>
+  <link name="link_ch1"><visual><origin xyz="0.00150 0.07449 -0.04453" rpy="0.00000 2.10955 1.55065"/><geometry><cylinder radius="0.0688" length="0.17359"/></geometry></visual></link>
+  <joint name="joint_ch1" type="revolute">
+    <!-- command channel 1; gain 1.09997 rad per command unit -->
+    <parent link="link_ch2"/><child link="link_ch1"/>
+    <origin xyz="0.12173 0.13960 0.00000" rpy="0 0 0"/>
+    <axis xyz="0.499235 -0.435359 -0.749151"/>
+    <limit lower="-1.09997" upper="1.09997" effort="10" velocity="2"/>
+  </joint>
+  <link name="link_ch0"><visual><origin xyz="-0.01059 0.07266 0.02046" rpy="0.00000 1.29903 1.71558"/><geometry><cylinder radius="0.0688" length="0.15245"/></geometry></visual></link>
+  <joint name="joint_ch0" type="revolute">
+    <!-- command channel 0; gain 0.80229 rad per command unit -->
+    <parent link="link_ch1"/><child link="link_ch0"/>
+    <origin xyz="0.00300 0.14897 -0.08906" rpy="0 0 0"/>
+    <axis xyz="0.796086 -0.322279 -0.512234"/>
+    <limit lower="-0.80229" upper="0.80229" effort="10" velocity="2"/>
+  </joint>
+  <link name="link_ch3"></link>
+  <joint name="joint_ch3" type="revolute">
+    <!-- command channel 3; gain 1.17005 rad per command unit -->
+    <parent link="link_ch0"/><child link="link_ch3"/>
+    <origin xyz="-0.02119 0.14532 0.04092" rpy="0 0 0"/>
+    <axis xyz="-0.930988 -0.218162 0.292689"/>
+    <limit lower="-1.17005" upper="1.17005" effort="10" velocity="2"/>
+  </joint>
+  <link name="tool"/>
+  <joint name="tool_fixed" type="fixed"><parent link="link_ch3"/><child link="tool"/><origin xyz="-0.26281 0.07822 0.13168" rpy="0 0 0"/></joint>
+</robot>

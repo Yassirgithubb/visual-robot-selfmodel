@@ -46,10 +46,11 @@ python scripts/run_demo.py --seed 3 --slide-prob 0.3 --render       # with an ov
 python scripts/benchmark.py --seeds 0-11 --slide-prob 0.3 --workers 4
 python -m pytest -q
 
-# phase 3: real tracker on rendered video (needs EGL rendering)
+# phase 3: real tracker on rendered video (EGL on Linux, MuJoCo's default renderer on Windows)
 pip install -r requirements-tapir.txt && pip install --no-deps git+https://github.com/google-deepmind/tapnet
 bash scripts/get_tapir_checkpoint.sh
-python scripts/run_demo.py --seed 0 --tracker tapir --loss cauchy --f-scale 1.5
+python scripts/run_demo.py --seed 0 --tracker tapir --loss cauchy --f-scale 1.5               # 256 px
+python scripts/run_demo.py --seed 0 --tracker tapir --loss cauchy --f-scale 1.5 --size 512 --known-focal   # best so far
 ```
 
 Each run writes `outputs/seed<N>/robot.urdf`, `dh.csv` and `metrics.json`. Example outputs are in `docs/`.
@@ -102,12 +103,33 @@ What this shows:
 - TAPIR jitters by about 1.3 px even on the static base, and 256 px inference limits precision.
 - Plain Lucas-Kanade is not good enough for this.
 
-Runtime: TAPIR takes about 6-8 minutes per arm on 4 CPU cores. On a GPU it should take well under a minute.
+### GPU results (RTX 3070 8 GB, 4-joint arms, seeds 0-4)
 
-### Next (GPU)
-- Run TAPIR at 512 px, or use TAPNext, for precision.
-- Track more points on the distal links: zoom the crop on the link, or choose excitation poses that face the camera.
-- Weight observations by the tracker's own uncertainty.
+Gate used here: tree and joint types correct, axis error < 4 deg and axis position error < 2 % of arm for every joint. All runs use the Cauchy loss, with `--f-scale 1.5` unless noted. Tree and joint types were correct in every run except seed 1 with 300 points and `--weighted`.
+
+| Configuration | Arms passing | Track error, median px (seeds 0-4) | Worst axis error, deg (seeds 0-4) | Worst position error, % of arm (seeds 0-4) |
+| --- | --- | --- | --- | --- |
+| 256 px (baseline) | 0 / 5 | 1.90, 2.40, 2.49, 1.29, 1.24 | 25.5, 2.6, 10.3, 3.8, 1.9 | 5.7, 2.9, 5.2, 3.0, 2.6 |
+| 512 px | 0 / 5 | 0.98, 1.54, 1.61, 0.69, 0.64 | 14.0, 2.9, 15.7, 3.3, 4.0 | 3.4, 2.3, 3.3, 3.5, 2.2 |
+| 512 px, 300 points (`--max-points 300 --fill`) | 0 / 5 | 1.19, 1.42, 1.65, 0.72, 0.69 | 3.0, fit diverged, 17.9, 2.8, 4.0 | 5.1, fit diverged, 1.5, 3.5, 3.5 |
+| 512 px, `--f-scale 0.5` | 1 / 5 | as 512 px | 16.8, 3.4, 14.4, 3.3, 2.6 | 4.0, 2.3, 4.0, 2.9, 2.0 |
+| 512 px, `--known-focal` | **2 / 5** | as 512 px | 16.5, 3.1, 16.9, 2.5, 3.8 | 2.0, 2.2, 1.6, 1.3, 1.9 |
+| 512 px, `--known-focal --f-scale 0.5` | **2 / 5** | as 512 px | 16.1, 3.7, 15.7, 2.6, 2.4 | 2.0, 2.2, 1.6, 1.3, 1.9 |
+
+- **512 px** cuts the median track error by about 35-50 %. The crop no longer grows with the input size; when it did, 512 px gained nothing.
+- **Focal length** is the main source of position error. It was estimated 1.6-10.5 % off at 512 px, and fixing it brings most position errors under 2 %.
+- **Confidence weighting** (`--weighted`) changes little: axis errors move by at most about 0.5 deg where the fit converges.
+- **300 points** fixed seed 0's last joint (25 to 3 deg) but not seed 2's. Seed 1 diverged because stage A took its focal length from one joint and got about 37,000 px. `--max-points` alone did nothing on seed 0, where the corner detector only finds 93 points, so `--fill` adds other points on the robot.
+- **The last joint** still fails on seeds 0 and 2 (about 16 deg) with a known focal length.
+
+Runtime: at 256 px, rendering and tracking one arm takes about 40 s on the GPU, against 6-8 minutes for tracking on 4 CPU cores. At 512 px tracking takes about 60 s, longer when fits run alongside. The fit runs on the CPU and is now the slow part: about 50 s for 93 points, and many minutes for 300. TAPIR's chunk size shrinks with the input size so that it stays near 3.5 GB of GPU memory; 96-frame chunks at 512 px need about 10 GB.
+
+Windows: recent PyTorch and MuJoCo wheels need an up-to-date Microsoft Visual C++ runtime. With an old one (14.26), torch 2.4.1+cu121 and mujoco 3.1.6 work.
+
+### Next
+- Combine 300 points with a known focal length, and make stage A reject implausible focal lengths.
+- Get more and better tracks on the distal link: a second crop zoomed on it, or a home pose that faces the camera.
+- Speed up the fit's Jacobian (sparse, or on the GPU) so that more points are practical.
 
 ## Known limits and next steps
 

@@ -38,7 +38,7 @@ class Problem:
     point_link: np.ndarray
     c: np.ndarray
     fix_f: float | None = None
-    mask: np.ndarray | None = None  # [T, P] 1 = observed, 0 = occluded or lost
+    mask: np.ndarray | None = None  # [T, P] weight of each squared residual; 0 = occluded or lost
 
     def visible(self):
         return np.ones(self.obs.shape[:2]) if self.mask is None else self.mask.astype(float)
@@ -67,7 +67,7 @@ def _home_points(home, f, c, d):
 
 def make_residual(pb: Problem):
     obs = torch.as_tensor(np.nan_to_num(pb.obs))
-    vis = torch.as_tensor(pb.visible())[..., None]
+    root_w = torch.as_tensor(np.sqrt(pb.visible()))[..., None]
     u = torch.as_tensor(pb.u)
     home = torch.as_tensor(pb.home)
     c = torch.as_tensor(pb.c)
@@ -77,7 +77,7 @@ def make_residual(pb: Problem):
         f, w, p, g, d, J = _unpack(x, n, P, pb.fix_f)
         X0 = _home_points(home, f, c, d)
         X = move_points(pb.types, w, p, g, pb.chains, pb.point_link, X0, u)
-        r = ((project(X, f, c) - obs) * vis).reshape(-1)
+        r = ((project(X, f, c) - obs) * root_w).reshape(-1)
         # weak priors: keep the unused axis-point of slides and the axis norm well defined
         prior = torch.cat([1e-3 * J[:, 3:6].reshape(-1), 1e-2 * (torch.linalg.norm(J[:, 0:3], dim=1) - 1)])
         return torch.cat([r, prior])
@@ -145,7 +145,7 @@ def identify(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, st: Structu
              outlier_px: float = 2.0, loss: str = "soft_l1", f_scale: float = 2.0,
              focal: float | None = None) -> KinematicModel:
     """focal: known focal length in pixels (calibrated camera); None = estimate it.
-    visible [T, P]: tracker visibility (None = all visible). Points whose own RMS error after
+    visible [T, P]: tracker visibility, boolean or a 0-1 confidence weight (None = all visible). Points whose own RMS error after
     stage B exceeds max(outlier_px, 3 x median) are treated as bad tracks, dropped, and the fit is rerun."""
     T, P, _ = tracks.shape
     n = commands.shape[1]

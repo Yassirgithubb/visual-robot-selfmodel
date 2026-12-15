@@ -30,8 +30,9 @@ def _render(robot, mode):
     return out
 
 
-def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3):
-    """Corners on the robot in the home frame. Returns (pixels [P,2], body-local points [P,3], link [P])."""
+def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3, fill: bool = False):
+    """Corners on the robot in the home frame, then evenly spread mask pixels until max_points.
+    Returns (pixels [P,2], body-local points [P,3], link [P])."""
     seg = _render(robot, "seg")
     depth = _render(robot, "depth")
     geom = seg[..., 0]
@@ -41,7 +42,15 @@ def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: i
     mask = cv2.erode(mask, np.ones((5, 5), np.uint8))  # stay off silhouette edges
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     pts = cv2.goodFeaturesToTrack(gray, max_points, 0.001, min_distance, mask=mask, blockSize=5)
-    px = pts.reshape(-1, 2)
+    px = list(pts.reshape(-1, 2))
+    if fill:  # visit mask pixels in a fixed random order, keep those far enough from every kept point
+        cand = np.argwhere(mask > 0)[:, ::-1].astype(np.float32)
+        for p in np.random.default_rng(0).permutation(cand):
+            if len(px) >= max_points:
+                break
+            if np.min(np.sum((np.array(px) - p) ** 2, axis=1)) >= min_distance ** 2:
+                px.append(p)
+    px = np.array(px)
     K, R, t = robot.cam["K"], robot.cam["R_cw"], robot.cam["t_cw"]
     xi, yi = np.round(px).astype(int).T
     z = depth[yi, xi]
@@ -55,14 +64,19 @@ def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: i
 
 def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", checkpoint: str | None = None,
                          max_points: int = 150, fps: int = 20, move_s: float = 0.8, hold_s: float = 0.5,
-                         average_s: float = 0.3):
-    """Returns tracks [T, P, 2] and visible [T, P] at the settled frames, plus tracker stats.
+                         average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False):
+    """Returns tracks [T, P, 2], visible [T, P] and weight [T, P] at the settled frames, plus tracker stats.
+
+    fill tops the corners up to max_points with other points on the robot.
+    weight is the tracker's mean confidence over the frames it saw the point (0 where not visible);
+    for lk, which has no confidence, it is 1 where visible. size and chunk are TAPIR's input size and
+    frames per chunk.
 
     The arm holds still for hold_s after each move; tracker output is averaged over the
     last average_s of the hold, which cuts the tracker's frame-to-frame jitter."""
     robot.reset()
     rgb0 = robot.render()
-    px, local, link = select_points(robot, rgb0, max_points)
+    px, local, link = select_points(robot, rgb0, max_points, fill=fill)
     robot.set_points(local, link)
     per_cmd = int(round(move_s * fps)) + int(round(hold_s * fps))
     settled = [0] + [k * per_cmd for k in range(1, len(commands))]
@@ -84,11 +98,11 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
             else:
                 p, a = px.copy(), np.ones(len(px), bool)
             if i in keep_set:
-                out[i] = (p, a)
+                out[i] = (p, a.astype(float))
             if i in settled_set:
                 oracle[i] = robot.observe(noise=False)
     elif tracker == "tapir":
-        trk = TapirTracker(checkpoint)
+        trk = TapirTracker(checkpoint, size=size, chunk=chunk)
         trk.start(rgb0, px)
 
         def on_frame(i, rgb):
@@ -102,18 +116,20 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
     got = run_video(robot, commands, on_frame, fps=fps, move_s=move_s, hold_s=hold_s)
     assert list(got) == settled
     if tracker == "tapir":
-        idx, tr, vis = trk.finish()
-        out = {f: (tr[j], vis[j]) for j, f in enumerate(idx)}
-    tracks, visible = [], []
+        idx, tr, conf = trk.finish()
+        out = {f: (tr[j], conf[j]) for j, f in enumerate(idx)}
+    tracks, visible, weight = [], [], []
     for s in settled:
         p = np.array([out[f][0] for f in window[s]], dtype=float)
-        v = np.array([out[f][1] for f in window[s]])
+        w = np.array([out[f][1] for f in window[s]], dtype=float)
+        v = w > 0.5
         cnt = v.sum(0)
         tracks.append(np.where(cnt[:, None] > 0, (p * v[..., None]).sum(0) / np.maximum(cnt, 1)[:, None], p[-1]))
         visible.append(cnt * 2 > len(window[s]))  # visible in most of the window
-    tracks, visible = np.array(tracks), np.array(visible)
+        weight.append(np.where(visible[-1], (w * v).sum(0) / np.maximum(cnt, 1), 0.0))
+    tracks, visible, weight = np.array(tracks), np.array(visible), np.array(weight)
     orc = np.array([oracle[i] for i in settled])
     err = np.linalg.norm(tracks - orc, axis=-1)
     stats = dict(points=len(px), frames=int(got[-1]) + 1, visible_frac=float(visible.mean()),
                  err_median_px=float(np.median(err[visible])), err_p90_px=float(np.percentile(err[visible], 90)))
-    return tracks, visible, stats
+    return tracks, visible, weight, stats

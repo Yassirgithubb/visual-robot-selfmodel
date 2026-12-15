@@ -42,15 +42,20 @@ class LKTracker:
 class TapirTracker:
     """Collects frames, then tracks offline in chunks so long videos fit in memory."""
 
-    def __init__(self, checkpoint: str, size: int = 256, chunk: int = 96, stride: int = 2):
+    def __init__(self, checkpoint: str, size: int = 256, chunk: int | None = None, stride: int = 2,
+                 device: str | None = None):
+        """size: side of the square image TAPIR sees. chunk: frames per chunk; None = as many as
+        take about 3.5 GB (96 at 256 px, 24 at 512 px). device: None = CUDA when available."""
         import torch
         from tapnet.torch import tapir_model
 
         self.torch = torch
         self.model = tapir_model.TAPIR(pyramid_level=1, extra_convs=True)
         self.model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
-        self.model.float().eval()  # the fit sets torch default dtype to float64
-        self.size, self.chunk, self.stride = size, chunk, stride
+        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.model.float().eval().to(self.device)  # the fit sets torch default dtype to float64
+        self.size, self.stride = size, stride
+        self.chunk = chunk or max(8, int(96 * (256 / size) ** 2))
 
     def start(self, rgb: np.ndarray, points: np.ndarray):
         self.h, self.w = rgb.shape[:2]
@@ -66,19 +71,22 @@ class TapirTracker:
             diff = np.abs(rgb.astype(np.int16) - self.frames[0].astype(np.int16)).max(-1)
             self.motion = np.maximum(self.motion, diff)
 
-    def crop_box(self, pad: int = 24):
+    def crop_box(self, pad: int = 24, min_side: int = 256):
         """Square box around everything that moved (and the query points). The robot is
-        usually a small part of the image; cropping before the 256 px resize keeps detail."""
+        usually a small part of the image; cropping before the resize keeps detail. The box
+        does not depend on the input size, so a larger size means more pixels on the robot."""
         ys, xs = np.nonzero(self.motion > 25)
         xs = np.concatenate([xs, self.points[:, 0]])
         ys = np.concatenate([ys, self.points[:, 1]])
         x0, x1, y0, y1 = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
-        side = max(x1 - x0, y1 - y0, self.size)
+        side = max(x1 - x0, y1 - y0, min_side)
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         return int(round(cx - side / 2)), int(round(cy - side / 2)), int(round(side))
 
     def finish(self):
-        """Returns (frame indices [F], tracks [F, P, 2] in pixels, visible [F, P]).
+        """Returns (frame indices [F], tracks [F, P, 2] in pixels, confidence [F, P] in 0-1).
+
+        Confidence is TAPIR's P(not occluded) * P(position is accurate); above 0.5 counts as visible.
 
         Every chunk is prefixed with the first frame and queried there, so each frame is
         matched against the original appearance of each point. This avoids the drift that
@@ -87,30 +95,34 @@ class TapirTracker:
         torch = self.torch
         bx, by, side = self.crop_box()
         scale = self.size / side
+        interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
 
         def prep(img):
             # pad so the box may run past the image edge, crop, resize
             padded = cv2.copyMakeBorder(img, side, side, side, side, cv2.BORDER_CONSTANT)
             crop = padded[by + side:by + 2 * side, bx + side:bx + 2 * side]
-            return cv2.resize(crop, (self.size, self.size), interpolation=cv2.INTER_AREA)
+            return cv2.resize(crop, (self.size, self.size), interpolation=interp)
 
         frames = [prep(f) for f in self.frames]
-        q0 = (self.points - [bx, by]) * scale
-        q = torch.from_numpy(np.concatenate([np.zeros((len(q0), 1)), q0[:, ::-1]], axis=1)).float()[None]  # (t, y, x)
+        # pixel centres are at integers in our images and at +0.5 in TAPIR's coordinates
+        q0 = (self.points - [bx, by] + 0.5) * scale
+        q = torch.from_numpy(np.concatenate([np.zeros((len(q0), 1)), q0[:, ::-1]], axis=1)).float()[None].to(self.device)  # (t, y, x)
         F = len(frames)
         tracks = np.zeros((F, len(q0), 2), np.float32)
-        vis = np.zeros((F, len(q0)), bool)
-        tracks[0], vis[0] = q0, True
+        conf = np.zeros((F, len(q0)), np.float32)
+        tracks[0], conf[0] = q0, 1.0
         first = frames[0]
         for start in range(1, F, self.chunk - 1):
             end = min(F, start + self.chunk - 1)
             video = np.stack([first] + frames[start:end]).astype(np.float32) / 127.5 - 1
             with torch.no_grad():
-                out = self.model(torch.from_numpy(video)[None], q)
-            tr = out["tracks"][0].numpy()  # [P, T, 2] (x, y)
+                out = self.model(torch.from_numpy(video)[None].to(self.device), q)
+            tr = out["tracks"][0].cpu().numpy()  # [P, T, 2] (x, y)
             p_vis = (1 - torch.sigmoid(out["occlusion"][0])) * (1 - torch.sigmoid(out["expected_dist"][0]))
             tracks[start:end] = tr[:, 1:].transpose(1, 0, 2)
-            vis[start:end] = (p_vis > 0.5).numpy()[:, 1:].T
-        tracks = tracks / scale + [bx, by]
+            conf[start:end] = p_vis.cpu().numpy()[:, 1:].T
+        tracks = tracks / scale + [bx, by] - 0.5
         self.frames = None
-        return np.array(self.index), tracks, vis
+        if self.device.type == "cuda":  # the fit that follows is slow and runs on the CPU
+            torch.cuda.empty_cache()
+        return np.array(self.index), tracks, conf

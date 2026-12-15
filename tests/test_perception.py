@@ -1,6 +1,8 @@
 import os
+import sys
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("MUJOCO_GL", "egl")
 
 import numpy as np
 import pytest
@@ -37,6 +39,7 @@ def test_lk_tracks_short_video():
 
     rng, robot = _robot(1)
     cmds = np.array([[0, 0, 0], [0.3, 0, 0], [0, 0.3, 0], [0, 0, 0.3]], dtype=float)
-    tracks, visible, stats = collect_video_tracks(robot, cmds, "lk")
+    tracks, visible, weight, stats = collect_video_tracks(robot, cmds, "lk")
     assert tracks.shape[:2] == visible.shape and visible[0].all()
+    assert np.array_equal(weight > 0, visible) and weight.max() <= 1
     assert stats["err_median_px"] < 3.0

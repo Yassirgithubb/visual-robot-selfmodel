@@ -83,46 +83,79 @@ class TapirTracker:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         return int(round(cx - side / 2)), int(round(cy - side / 2)), int(round(side))
 
-    def finish(self):
+    def _prep(self, img, bx, by, side):
+        """Crop the square box (it may run past the image edge) and resize it to the input size."""
+        padded = cv2.copyMakeBorder(img, side, side, side, side, cv2.BORDER_CONSTANT)
+        crop = padded[by + side:by + 2 * side, bx + side:bx + 2 * side]
+        interp = cv2.INTER_AREA if side > self.size else cv2.INTER_CUBIC
+        return cv2.resize(crop, (self.size, self.size), interpolation=interp)
+
+    def _run(self, frames, q0):
+        """TAPIR on [first frame] + frames, queried at the first frame. Returns tracks and confidence
+        for the frames after the first, in input-image pixels."""
+        torch = self.torch
+        q = torch.from_numpy(np.concatenate([np.zeros((len(q0), 1)), q0[:, ::-1]], axis=1)).float()[None].to(self.device)
+        video = np.stack(frames).astype(np.float32) / 127.5 - 1
+        with torch.no_grad():
+            out = self.model(torch.from_numpy(video)[None].to(self.device), q)
+        p_vis = (1 - torch.sigmoid(out["occlusion"][0])) * (1 - torch.sigmoid(out["expected_dist"][0]))
+        return out["tracks"][0].cpu().numpy()[:, 1:].transpose(1, 0, 2), p_vis.cpu().numpy()[:, 1:].T
+
+    def finish(self, release: bool = True):
         """Returns (frame indices [F], tracks [F, P, 2] in pixels, confidence [F, P] in 0-1).
 
         Confidence is TAPIR's P(not occluded) * P(position is accurate); above 0.5 counts as visible.
 
         Every chunk is prefixed with the first frame and queried there, so each frame is
         matched against the original appearance of each point. This avoids the drift that
-        chaining chunk to chunk accumulates.
+        chaining chunk to chunk accumulates. release=False keeps the frames for track_zoomed.
         """
-        torch = self.torch
         bx, by, side = self.crop_box()
         scale = self.size / side
-        interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
-
-        def prep(img):
-            # pad so the box may run past the image edge, crop, resize
-            padded = cv2.copyMakeBorder(img, side, side, side, side, cv2.BORDER_CONSTANT)
-            crop = padded[by + side:by + 2 * side, bx + side:bx + 2 * side]
-            return cv2.resize(crop, (self.size, self.size), interpolation=interp)
-
-        frames = [prep(f) for f in self.frames]
+        frames = [self._prep(f, bx, by, side) for f in self.frames]
         # pixel centres are at integers in our images and at +0.5 in TAPIR's coordinates
         q0 = (self.points - [bx, by] + 0.5) * scale
-        q = torch.from_numpy(np.concatenate([np.zeros((len(q0), 1)), q0[:, ::-1]], axis=1)).float()[None].to(self.device)  # (t, y, x)
         F = len(frames)
         tracks = np.zeros((F, len(q0), 2), np.float32)
         conf = np.zeros((F, len(q0)), np.float32)
         tracks[0], conf[0] = q0, 1.0
-        first = frames[0]
         for start in range(1, F, self.chunk - 1):
             end = min(F, start + self.chunk - 1)
-            video = np.stack([first] + frames[start:end]).astype(np.float32) / 127.5 - 1
-            with torch.no_grad():
-                out = self.model(torch.from_numpy(video)[None].to(self.device), q)
-            tr = out["tracks"][0].cpu().numpy()  # [P, T, 2] (x, y)
-            p_vis = (1 - torch.sigmoid(out["occlusion"][0])) * (1 - torch.sigmoid(out["expected_dist"][0]))
-            tracks[start:end] = tr[:, 1:].transpose(1, 0, 2)
-            conf[start:end] = p_vis.cpu().numpy()[:, 1:].T
+            tracks[start:end], conf[start:end] = self._run([frames[0]] + frames[start:end], q0)
         tracks = tracks / scale + [bx, by] - 0.5
-        self.frames = None
-        if self.device.type == "cuda":  # the fit that follows is slow and runs on the CPU
-            torch.cuda.empty_cache()
+        if release:
+            self.release()
         return np.array(self.index), tracks, conf
+
+    def track_zoomed(self, points: np.ndarray, guide: np.ndarray, guide_conf: np.ndarray, chunk: int = 12,
+                     pad: int = 16, min_side: int = 96):
+        """Track points in a small part of the robot (one link) with a crop that follows it.
+
+        guide [F, G, 2] and guide_conf [F, G] are where a first pass put that part in every kept
+        frame. Each chunk gets its own square crop around the points' first-frame positions and
+        the guide's confident positions in that chunk, so the part fills much more of TAPIR's
+        input. Every chunk is still queried at the first frame. Returns (tracks [F, P, 2], confidence [F, P])."""
+        P, F = len(points), len(self.frames)
+        tracks = np.zeros((F, P, 2), np.float32)
+        conf = np.zeros((F, P), np.float32)
+        tracks[0], conf[0] = points, 1.0
+        for start in range(1, F, chunk - 1):
+            end = min(F, start + chunk - 1)
+            g, c = guide[start:end], guide_conf[start:end] > 0.5
+            seen = g[c] if c.sum() >= 3 else g.reshape(-1, 2)
+            lo, hi = np.percentile(seen, 2, axis=0), np.percentile(seen, 98, axis=0)  # ignore stray guide points
+            lo = np.minimum(lo, np.minimum(points.min(0), guide[0].min(0))) - pad
+            hi = np.maximum(hi, np.maximum(points.max(0), guide[0].max(0))) + pad
+            side = int(round(max(*(hi - lo), min_side)))
+            bx, by = (int(round(v)) for v in (lo + hi - side) / 2)
+            scale = self.size / side
+            frames = [self._prep(f, bx, by, side) for f in [self.frames[0]] + self.frames[start:end]]
+            tr, cf = self._run(frames, (points - [bx, by] + 0.5) * scale)
+            tracks[start:end], conf[start:end] = tr / scale + [bx, by] - 0.5, cf
+        return tracks, conf
+
+    def release(self):
+        """Drop the stored frames and free GPU memory before the fit, which is slow and runs on the CPU."""
+        self.frames = None
+        if self.device.type == "cuda":
+            self.torch.cuda.empty_cache()

@@ -12,6 +12,7 @@ import cv2
 import mujoco
 import numpy as np
 
+from ..ident.structure import discover
 from ..sim.video import run_video
 from .trackers import LKTracker, TapirTracker
 
@@ -30,27 +31,19 @@ def _render(robot, mode):
     return out
 
 
-def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3, fill: bool = False):
-    """Corners on the robot in the home frame, then evenly spread mask pixels until max_points.
-    Returns (pixels [P,2], body-local points [P,3], link [P])."""
+def _maps(robot):
+    """Robot mask (eroded, to stay off silhouette edges), body id and depth per pixel at the home pose."""
     seg = _render(robot, "seg")
     depth = _render(robot, "depth")
     geom = seg[..., 0]
     is_geom = seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)
     body = np.where(is_geom, robot.model.geom_bodyid[np.clip(geom, 0, None)], 0)
-    mask = (body > 0).astype(np.uint8)
-    mask = cv2.erode(mask, np.ones((5, 5), np.uint8))  # stay off silhouette edges
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    pts = cv2.goodFeaturesToTrack(gray, max_points, 0.001, min_distance, mask=mask, blockSize=5)
-    px = list(pts.reshape(-1, 2))
-    if fill:  # visit mask pixels in a fixed random order, keep those far enough from every kept point
-        cand = np.argwhere(mask > 0)[:, ::-1].astype(np.float32)
-        for p in np.random.default_rng(0).permutation(cand):
-            if len(px) >= max_points:
-                break
-            if np.min(np.sum((np.array(px) - p) ** 2, axis=1)) >= min_distance ** 2:
-                px.append(p)
-    px = np.array(px)
+    mask = cv2.erode((body > 0).astype(np.uint8), np.ones((5, 5), np.uint8))
+    return mask, body, depth
+
+
+def _backproject(robot, px, body, depth):
+    """Body-local 3D point and link for each home-frame pixel. Used only to score the results."""
     K, R, t = robot.cam["K"], robot.cam["R_cw"], robot.cam["t_cw"]
     xi, yi = np.round(px).astype(int).T
     z = depth[yi, xi]
@@ -59,15 +52,62 @@ def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: i
     b_ids = body[yi, xi]
     link = np.array([robot.body_ids.index(b) for b in b_ids])
     local = np.array([robot.data.xmat[b].reshape(3, 3).T @ (Xw[i] - robot.data.xpos[b]) for i, b in enumerate(b_ids)])
+    return local, link
+
+
+def _spread(cand, kept, n, min_distance, seed=0):
+    """Up to n candidate pixels, visited in a fixed random order, each at least min_distance from every kept one."""
+    kept, new = list(kept), []
+    for p in np.random.default_rng(seed).permutation(cand):
+        if len(new) >= n:
+            break
+        if not kept or np.min(np.sum((np.array(kept) - p) ** 2, axis=1)) >= min_distance ** 2:
+            kept.append(p)
+            new.append(p)
+    return np.array(new, np.float32).reshape(-1, 2)
+
+
+def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3, fill: bool = False):
+    """Corners on the robot in the home frame, then evenly spread mask pixels until max_points.
+    Returns (pixels [P,2], body-local points [P,3], link [P])."""
+    mask, body, depth = _maps(robot)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    pts = cv2.goodFeaturesToTrack(gray, max_points, 0.001, min_distance, mask=mask, blockSize=5)
+    px = pts.reshape(-1, 2)
+    if fill:
+        cand = np.argwhere(mask > 0)[:, ::-1].astype(np.float32)
+        px = np.concatenate([px, _spread(cand, px, max_points - len(px), min_distance)])
+    local, link = _backproject(robot, px, body, depth)
     return px, local, link
+
+
+def _settle(out, settled, window):
+    """Average each point over the frames of its window where the tracker saw it."""
+    tracks, visible, weight = [], [], []
+    for s in settled:
+        p = np.array([out[f][0] for f in window[s]], dtype=float)
+        w = np.array([out[f][1] for f in window[s]], dtype=float)
+        v = w > 0.5
+        cnt = v.sum(0)
+        tracks.append(np.where(cnt[:, None] > 0, (p * v[..., None]).sum(0) / np.maximum(cnt, 1)[:, None], p[-1]))
+        visible.append(cnt * 2 > len(window[s]))  # visible in most of the window
+        weight.append(np.where(visible[-1], (w * v).sum(0) / np.maximum(cnt, 1), 0.0))
+    return np.array(tracks), np.array(visible), np.array(weight)
 
 
 def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", checkpoint: str | None = None,
                          max_points: int = 150, fps: int = 20, move_s: float = 0.8, hold_s: float = 0.5,
-                         average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False):
+                         average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False,
+                         sweeps: dict | None = None, zoom_last: int = 0,
+                         zoom_fallback: bool = False):
     """Returns tracks [T, P, 2], visible [T, P] and weight [T, P] at the settled frames, plus tracker stats.
 
     fill tops the corners up to max_points with other points on the robot.
+    zoom_last (TAPIR only, needs sweeps): after a first pass, find the most distal link from the
+    tracks alone, add up to zoom_last points on it, and track its points again with a crop that
+    follows it (TapirTracker.track_zoomed). The zoomed pass is far more accurate where it is
+    confident, but it is confident less often. zoom_fallback keeps the first pass where the
+    zoomed pass is unsure, so the link keeps enough points to be placed.
     weight is the tracker's mean confidence over the frames it saw the point (0 where not visible);
     for lk, which has no confidence, it is 1 where visible. size and chunk are TAPIR's input size and
     frames per chunk.
@@ -85,7 +125,10 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
     window[0] = [0]
     keep_set = {f for w in window.values() for f in w}
     settled_set = set(settled)
-    oracle = {}
+    oracle = {}  # link poses at the settled frames, to score the tracks (never used by the fit)
+
+    def pose():
+        return robot.data.xpos[robot.body_ids].copy(), robot.data.xmat[robot.body_ids].copy()
 
     if tracker == "lk":
         trk = LKTracker()
@@ -100,7 +143,7 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
             if i in keep_set:
                 out[i] = (p, a.astype(float))
             if i in settled_set:
-                oracle[i] = robot.observe(noise=False)
+                oracle[i] = pose()
     elif tracker == "tapir":
         trk = TapirTracker(checkpoint, size=size, chunk=chunk)
         trk.start(rgb0, px)
@@ -109,27 +152,50 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
             if i > 0:
                 trk.step(rgb, i, keep=i in keep_set)
             if i in settled_set:
-                oracle[i] = robot.observe(noise=False)
+                oracle[i] = pose()
     else:
         raise ValueError(tracker)
 
     got = run_video(robot, commands, on_frame, fps=fps, move_s=move_s, hold_s=hold_s)
     assert list(got) == settled
     if tracker == "tapir":
-        idx, tr, conf = trk.finish()
+        idx, tr, conf = trk.finish(release=not zoom_last)
         out = {f: (tr[j], conf[j]) for j, f in enumerate(idx)}
-    tracks, visible, weight = [], [], []
-    for s in settled:
-        p = np.array([out[f][0] for f in window[s]], dtype=float)
-        w = np.array([out[f][1] for f in window[s]], dtype=float)
-        v = w > 0.5
-        cnt = v.sum(0)
-        tracks.append(np.where(cnt[:, None] > 0, (p * v[..., None]).sum(0) / np.maximum(cnt, 1)[:, None], p[-1]))
-        visible.append(cnt * 2 > len(window[s]))  # visible in most of the window
-        weight.append(np.where(visible[-1], (w * v).sum(0) / np.maximum(cnt, 1), 0.0))
-    tracks, visible, weight = np.array(tracks), np.array(visible), np.array(weight)
-    orc = np.array([oracle[i] for i in settled])
+    tracks, visible, weight = _settle(out, settled, window)
+    n_zoom = 0
+    if tracker == "tapir" and zoom_last:
+        st = discover(tracks, sweeps, 0, visible=visible)
+        leaf = max(range(len(st.chains)), key=lambda li: (len(st.chains[li]), -li))
+        d = np.flatnonzero(st.point_link == leaf)
+        if len(d) >= 3:
+            robot.reset()  # the extra points are picked in the home frame, like the first ones
+            mask, body, depth = _maps(robot)
+            near = np.zeros_like(mask)
+            for x, y in np.round(px[d]).astype(int):
+                cv2.circle(near, (int(x), int(y)), 8, 1, -1)
+            cand = np.argwhere((mask > 0) & (near > 0))[:, ::-1].astype(np.float32)
+            extra = _spread(cand, px, zoom_last, 2)
+            z_tr, z_cf = trk.track_zoomed(np.concatenate([px[d], extra]), tr[:, d], conf[:, d])
+            sure = (z_cf[:, :len(d)] > 0.5) | (not zoom_fallback)
+            tr[:, d] = np.where(sure[..., None], z_tr[:, :len(d)], tr[:, d])
+            conf[:, d] = np.where(sure, z_cf[:, :len(d)], conf[:, d])
+            tr, conf = np.concatenate([tr, z_tr[:, len(d):]], 1), np.concatenate([conf, z_cf[:, len(d):]], 1)
+            if len(extra):
+                e_local, e_link = _backproject(robot, extra, body, depth)
+                px, local, link = np.concatenate([px, extra]), np.concatenate([local, e_local]), np.concatenate([link, e_link])
+                robot.set_points(local, link)
+            out = {f: (tr[j], conf[j]) for j, f in enumerate(idx)}
+            tracks, visible, weight = _settle(out, settled, window)
+            n_zoom = len(d) + len(extra)
+        trk.release()
+
+    def project(pos):
+        xpos, xmat = pos
+        R = xmat.reshape(-1, 3, 3)[link]
+        return robot.project(np.einsum("pij,pj->pi", R, local) + xpos[link])
+
+    orc = np.array([project(oracle[i]) for i in settled])
     err = np.linalg.norm(tracks - orc, axis=-1)
-    stats = dict(points=len(px), frames=int(got[-1]) + 1, visible_frac=float(visible.mean()),
+    stats = dict(points=len(px), zoomed_points=n_zoom, frames=int(got[-1]) + 1, visible_frac=float(visible.mean()),
                  err_median_px=float(np.median(err[visible])), err_p90_px=float(np.percentile(err[visible], 90)))
     return tracks, visible, weight, stats

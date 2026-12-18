@@ -64,6 +64,10 @@ def main():
     ap.add_argument("--size", type=int, default=256, help="TAPIR input size, px")
     ap.add_argument("--chunk", type=int, default=None, help="TAPIR frames per chunk; lower it if the GPU runs out of memory")
     ap.add_argument("--fill", action="store_true", help="top corners up to --max-points with other points on the robot")
+    ap.add_argument("--zoom-last", type=int, default=0, metavar="N",
+                    help="TAPIR: add up to N points on the most distal link and track it again with a crop that follows it")
+    ap.add_argument("--zoom-fallback", action="store_true",
+                    help="with --zoom-last: keep the first pass where the zoomed pass is not confident")
     ap.add_argument("--weighted", action="store_true", help="weight each observation in the fit by tracker confidence")
     ap.add_argument("--known-focal", action="store_true", help="use the true focal length (a calibrated camera)")
     ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit (scipy least_squares)")
@@ -88,7 +92,7 @@ def main():
 
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
         cache = Path(args.cache) / (f"seed{args.seed}_j{n}_s{args.slide_prob}_{args.tracker}{size}"
-                                    f"_p{args.max_points}{'f' if args.fill else ''}_c{len(cmds)}.npz")
+                                    f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}_c{len(cmds)}.npz")
         if cache.exists():  # tracking is the slow part; reuse it when only the fit changes
             z = np.load(cache, allow_pickle=True)
             tracks, visible, weight, tstats = z["tracks"], z["visible"], z["weight"], z["stats"].item()
@@ -96,7 +100,9 @@ def main():
         else:
             t_track = time.time()
             tracks, visible, weight, tstats = collect_video_tracks(
-                robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk, fill=args.fill)
+                robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk, fill=args.fill,
+                sweeps=sweeps, zoom_last=args.zoom_last,
+                zoom_fallback=args.zoom_fallback)
             tstats["seconds"] = time.time() - t_track
             cache.parent.mkdir(parents=True, exist_ok=True)
             np.savez(cache, tracks=tracks, visible=visible, weight=weight, stats=tstats, local=robot.local_pts, link=robot.true_link)

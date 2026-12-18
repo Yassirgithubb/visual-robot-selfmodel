@@ -43,3 +43,15 @@ def test_lk_tracks_short_video():
     assert tracks.shape[:2] == visible.shape and visible[0].all()
     assert np.array_equal(weight > 0, visible) and weight.max() <= 1
     assert stats["err_median_px"] < 3.0
+
+
+def test_spread_keeps_distance_and_count():
+    from selfmodel.perception.pipeline import _spread
+
+    kept = np.array([[10.0, 10.0]])
+    cand = np.stack(np.meshgrid(np.arange(30.0), np.arange(30.0)), -1).reshape(-1, 2)
+    new = _spread(cand, kept, 40, 3)
+    assert len(new) == 40
+    pts = np.concatenate([kept, new])
+    d = np.linalg.norm(pts[:, None] - pts[None], axis=-1) + np.eye(len(pts)) * 99
+    assert d.min() >= 3

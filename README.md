@@ -50,7 +50,7 @@ python -m pytest -q
 pip install -r requirements-tapir.txt && pip install --no-deps git+https://github.com/google-deepmind/tapnet
 bash scripts/get_tapir_checkpoint.sh
 python scripts/run_demo.py --seed 0 --tracker tapir --loss cauchy --f-scale 1.5               # 256 px
-python scripts/run_demo.py --seed 0 --tracker tapir --loss cauchy --f-scale 1.5 --size 512 --known-focal   # best so far
+python scripts/run_demo.py --seed 0 --tracker tapir --loss cauchy --f-scale 1.5 --size 512 --known-focal --zoom-last 100   # best so far
 ```
 
 Each run writes `outputs/seed<N>/robot.urdf`, `dh.csv` and `metrics.json`. Example outputs are in `docs/`.
@@ -105,7 +105,7 @@ What this shows:
 
 ### GPU results (RTX 3070 8 GB, 4-joint arms, seeds 0-4)
 
-Gate used here: tree and joint types correct, axis error < 4 deg and axis position error < 2 % of arm for every joint. All runs use the Cauchy loss, with `--f-scale 1.5` unless noted. Tree and joint types were correct in every run except seed 1 with 300 points and `--weighted`.
+Gate used here: tree and joint types correct, axis error < 4 deg and axis position error < 2 % of arm for every joint. All runs use the Cauchy loss, with `--f-scale 1.5` unless noted. Tree and joint types were correct in every run except seed 1 with 300 points and `--weighted`. "Fit diverged" means stage B ended far from the truth: every axis is more than 60 deg off.
 
 | Configuration | Arms passing | Track error, median px (seeds 0-4) | Worst axis error, deg (seeds 0-4) | Worst position error, % of arm (seeds 0-4) |
 | --- | --- | --- | --- | --- |
@@ -115,20 +115,26 @@ Gate used here: tree and joint types correct, axis error < 4 deg and axis positi
 | 512 px, `--f-scale 0.5` | 1 / 5 | as 512 px | 16.8, 3.4, 14.4, 3.3, 2.6 | 4.0, 2.3, 4.0, 2.9, 2.0 |
 | 512 px, `--known-focal` | **2 / 5** | as 512 px | 16.5, 3.1, 16.9, 2.5, 3.8 | 2.0, 2.2, 1.6, 1.3, 1.9 |
 | 512 px, `--known-focal --f-scale 0.5` | **2 / 5** | as 512 px | 16.1, 3.7, 15.7, 2.6, 2.4 | 2.0, 2.2, 1.6, 1.3, 1.9 |
+| 512 px, 300 points, `--known-focal` | 2 / 5 | as 300 points | 5.8, fit diverged, 18.1, 2.1, 3.5 | 1.9, fit diverged, 1.6, 1.3, 1.7 |
+| 512 px, `--known-focal --zoom-last 100` | **3 / 5** | see below | 75.8, fit diverged, 1.7, 3.5, 0.8 | 227.8, fit diverged, 1.3, 0.9, 1.6 |
+| 512 px, `--known-focal --zoom-last 100 --zoom-fallback` | 2 / 5 | see below | 5.1, fit diverged, 4.8, 3.3, 0.8 | 1.9, fit diverged, 1.6, 0.9, 1.5 |
 
 - **512 px** cuts the median track error by about 35-50 %. The crop no longer grows with the input size; when it did, 512 px gained nothing.
 - **Focal length** is the main source of position error. It was estimated 1.6-10.5 % off at 512 px, and fixing it brings most position errors under 2 %.
 - **Confidence weighting** (`--weighted`) changes little: axis errors move by at most about 0.5 deg where the fit converges.
 - **300 points** fixed seed 0's last joint (25 to 3 deg) but not seed 2's. Seed 1 diverged because stage A took its focal length from one joint and got about 37,000 px. `--max-points` alone did nothing on seed 0, where the corner detector only finds 93 points, so `--fill` adds other points on the robot.
-- **The last joint** still fails on seeds 0 and 2 (about 16 deg) with a known focal length.
+- **The last joint** fails on seeds 0 and 2 (16.5 and 16.9 deg) with a known focal length and 150 points. 300 points bring seed 0 to 5.8 deg but leave seed 2 at 18.1 deg.
+- **Zooming on the last link** (`--zoom-last N`): after a first pass, the structure step finds the most distal link from the tracks alone. Up to N more points are added on it, and its points are tracked again with a crop that follows the link through each 12-frame chunk. On seed 0, its points' median error fell from 4.5 to 0.7 px, but TAPIR marked most of them hidden (15 % visible, against 48 %). Seed 2's last joint went from 16.9 to 1.7 deg, a pass. Seed 0's last link then had too few visible points to be placed, and its fit failed.
+- `--zoom-fallback` keeps the first pass wherever the zoomed pass is unsure. Seed 0 then fits (last joint 5.1 deg), but seed 2 drops back to 4.8 deg. Neither version passes both arms yet.
+- **Seed 1 with many points** diverges even with a known focal length. Its first stage-A fits end with 2.5-4.7 px error, against 1.2 px with 150 points, and stage B goes wrong from there. 16 random starts instead of 6 gave exactly the same result, so it is not an unlucky start: bad tracks among the extra points pull the fit off.
 
 Runtime: at 256 px, rendering and tracking one arm takes about 40 s on the GPU, against 6-8 minutes for tracking on 4 CPU cores. At 512 px tracking takes about 60 s, longer when fits run alongside. The fit runs on the CPU and is now the slow part: about 50 s for 93 points, and many minutes for 300. TAPIR's chunk size shrinks with the input size so that it stays near 3.5 GB of GPU memory; 96-frame chunks at 512 px need about 10 GB.
 
 Windows: recent PyTorch and MuJoCo wheels need an up-to-date Microsoft Visual C++ runtime. With an old one (14.26), torch 2.4.1+cu121 and mujoco 3.1.6 work.
 
 ### Next
-- Combine 300 points with a known focal length, and make stage A reject implausible focal lengths.
-- Get more and better tracks on the distal link: a second crop zoomed on it, or a home pose that faces the camera.
+- Make the stage-A fit robust to bad tracks when there are many points, so seed 1 stops diverging. For example, drop the worst tracks per channel before stage B, and make stage A reject implausible focal lengths.
+- Use the zoomed tracks only where the first pass agrees with them, to get seed 2's gain without losing seed 0.
 - Speed up the fit's Jacobian (sparse, or on the GPU) so that more points are practical.
 
 ## Known limits and next steps

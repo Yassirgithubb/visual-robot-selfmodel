@@ -20,7 +20,10 @@ def best_scale(model, gt) -> float:
 
 
 def geometry_errors(model, gt, structure) -> dict:
-    s = best_scale(model, gt)
+    """A metric model (calibrated stereo rig) is scored as it is, with no help from the true scale;
+    scale_err_pct then says how far its own scale is off."""
+    s_fit = best_scale(model, gt)
+    s = 1.0 if model.metric else s_fit
     n = len(model.types)
     rows = []
     for k in range(n):
@@ -38,7 +41,8 @@ def geometry_errors(model, gt, structure) -> dict:
             gain_err_pct=100 * abs(g_est - gt["gains"][k]) / gt["gains"][k],
         ))
     return dict(
-        scale=s, joints=rows,
+        scale=s, metric=bool(model.metric), scale_err_pct=100 * abs(s_fit - 1) if model.metric else float("nan"),
+        joints=rows,
         tree_correct=bool(np.array_equal(structure.channel_parent, gt["channel_parent"])),
         types_correct=all(r["type_true"] == r["type_est"] for r in rows),
         focal_err_pct=100 * abs(model.f - gt["K"][0, 0]) / gt["K"][0, 0],

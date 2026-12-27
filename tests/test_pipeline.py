@@ -23,7 +23,7 @@ def oracle_model(robot, st):
     """A KinematicModel built from ground truth, to test everything downstream of the fit."""
     gt = robot.ground_truth()
     # use the true link of every point (structure discovery may give a near-axis point to the parent link)
-    link_map = {b: np.bincount(st.point_link[robot.true_link == b]).argmax() for b in range(robot.n + 1)}
+    link_map = {b: np.bincount(st.point_link[(robot.true_link == b) & (st.point_link >= 0)]).argmax() for b in range(robot.n + 1)}
     point_link = np.array([link_map[b] for b in robot.true_link])
     return KinematicModel(gt["types"], gt["axes"], gt["anchors"], gt["gains"], float(gt["K"][0, 0]),
                           gt["K"][:2, 2], np.where((point_link != 0)[:, None], gt["points_cam"], np.nan),

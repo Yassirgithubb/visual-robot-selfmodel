@@ -29,12 +29,12 @@ class Structure:
 
 
 def sweep_motion(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, vis: np.ndarray, home: int):
-    """Per channel and point: linear image motion over the sweep (px at full command, [n, P]), and the
-    standard error of that number for a typical point (px).
+    """One camera. Per channel and point: linear image motion over the sweep (px at full command, [n, P]),
+    whether it could be measured [n, P], and the standard error of that number for a typical point (px).
 
     Fitting a line over the whole sweep averages the tracking noise and does not lean on the home frame."""
     n, P = len(sweeps), tracks.shape[1]
-    amp, res2, dof = np.zeros((n, P)), np.zeros(P), np.zeros(P)
+    amp, known, res2, dof = np.zeros((n, P)), np.zeros((n, P), bool), np.zeros(P), np.zeros(P)
     Suu = []
     for k, frames in sweeps.items():
         fr = [home] + list(frames)
@@ -46,50 +46,62 @@ def sweep_motion(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, vis: np
         ok = (w.sum(0) >= 4) & (np.linalg.cond(G) < 1e4)
         X = np.zeros((P, 3, 2))
         X[ok] = np.linalg.solve(G[ok], np.einsum("tp,ta,tpc->pac", w, A, y)[ok])
-        amp[k] = np.linalg.norm(X[:, 1], axis=-1)
+        amp[k], known[k] = np.linalg.norm(X[:, 1], axis=-1), ok
         r = y - np.einsum("ta,pac->tpc", A, X)
         res2 += np.where(ok, (w[..., None] * r ** 2).sum((0, 2)), 0.0)
         dof += np.where(ok, 2 * (w.sum(0) - 3), 0.0)
         Suu.append((u ** 2).sum())
     good = dof > 0
     sigma = np.sqrt(np.median(res2[good] / dof[good])) if good.any() else 0.0
-    return amp, float(sigma / np.sqrt(np.mean(Suu)))
+    return amp, known, float(sigma / np.sqrt(np.mean(Suu)))
 
 
 def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float = 3.0,
              visible: np.ndarray | None = None, commands: np.ndarray | None = None,
              min_points: int = 2) -> Structure:
-    """visible [T, P]: tracker visibility. A point not seen in some channel's sweep cannot be
+    """tracks [T, P, 2], or [C, T, P, 2] for C cameras watching the same points.
+    visible [T, P] (or [C, T, P]): tracker visibility. A point not seen in some channel's sweep cannot be
     placed and gets link -1 (left out of the fit). commands [T, n]: the commands sent; if left out,
     each sweep is taken to have evenly spaced levels, as excite.schedule makes them.
 
-    A point moves with a channel if it is displaced by more than thresh_px in some frame, or if its
-    linear motion over the sweep is well above the noise. It stays still if neither comes close."""
+    A point moves with a channel if, in any camera, it is displaced by more than thresh_px in some frame or
+    its linear motion over the sweep is well above the noise: a motion along one camera's line of sight is
+    plain to see in another. It stays still if no camera that saw it comes close to that."""
+    if tracks.ndim == 3:
+        tracks = tracks[None]
+        visible = None if visible is None else visible[None]
     n = len(sweeps)
-    P = tracks.shape[1]
-    vis = np.ones(tracks.shape[:2], bool) if visible is None else visible.astype(bool)
+    C, T, P, _ = tracks.shape
+    vis = np.ones(tracks.shape[:3], bool) if visible is None else visible.astype(bool)
     if commands is None:
-        commands = np.zeros((len(tracks), n))
+        commands = np.zeros((T, n))
         for k, fr in sweeps.items():
             lv = np.linspace(-1, 1, len(fr) + 1 if len(fr) % 2 == 0 else len(fr))
             commands[fr, k] = lv[np.abs(lv) > 1e-9][:len(fr)]
-    disp = np.zeros((n, P))
-    seen = np.ones(P, bool)
-    for k, frames in sweeps.items():
-        d = np.linalg.norm(np.nan_to_num(tracks[frames] - tracks[home][None]), axis=-1)
-        d = np.where(vis[frames], d, 0.0)
-        disp[k] = d.max(axis=0)
-        seen &= vis[frames].any(axis=0) & vis[home]
-    amp, se = sweep_motion(tracks, commands, sweeps, vis, home)
-    lo = max(3.5 * se, 0.1)  # a still point exceeds this about once in 500
-    still = (amp < lo) & (disp < thresh_px)
-    moved = (disp > thresh_px) | (amp > 2 * lo)
-    moved, still = moved & seen, still & seen
+    moved, near, seen_in = np.zeros((n, P), bool), np.zeros((n, P), bool), np.zeros((n, P), bool)
+    z = np.zeros((n, P))  # linear motion in units of its standard error, worst camera
+    for c in range(C):
+        amp, known, se = sweep_motion(tracks[c], commands, sweeps, vis[c], home)
+        lo = max(3.5 * se, 0.1)  # a still point exceeds this about once in 500
+        z = np.maximum(z, np.where(known, amp / max(se, 1e-9), 0.0))
+        for k, frames in sweeps.items():
+            d = np.linalg.norm(np.nan_to_num(tracks[c, frames] - tracks[c, home][None]), axis=-1)
+            d = np.where(vis[c, frames] & vis[c, home], d, 0.0).max(axis=0)
+            seen_k = vis[c, frames].any(axis=0) & vis[c, home]
+            seen_in[k] |= seen_k
+            moved[k] |= seen_k & ((d > thresh_px) | (known[k] & (amp[k] > 2 * lo)))
+            # too few frames for a line: call it still only if it hardly left its home position
+            near[k] |= seen_k & np.where(known[k], amp[k] >= lo, d > 0.5 * thresh_px)
+    seen = seen_in.all(axis=0)
+    still = seen & ~moved & ~near
+    moved &= seen
 
     active = [k for k in range(n) if moved[k].sum() >= min_points]
     count = moved.sum(axis=1)
-    # only[j, k]: points that clearly move with j and clearly stay still under k
-    only = (moved.astype(int) @ still.T.astype(int))
+    # only[j, k]: evidence that j moves something k does not, i.e. a vote from each point that moves with
+    # j and stays still under k. The vote fades with the point's motion under k: points on a link beyond
+    # k but near k's axis move a little, points on a link before k do not move at all.
+    only = moved.astype(float) @ (still * np.exp(-z ** 2 / 4)).T
 
     def above(j, k):
         """Is joint j an ancestor of joint k?"""

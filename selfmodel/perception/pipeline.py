@@ -17,24 +17,24 @@ from ..sim.video import run_video
 from .trackers import LKTracker, TapirTracker
 
 
-def _render(robot, mode):
+def _render(robot, mode, cam=0):
     r = robot._renderer or mujoco.Renderer(robot.model, robot.cam["height"], robot.cam["width"])
     robot._renderer = r
     if mode == "depth":
         r.enable_depth_rendering()
     else:
         r.enable_segmentation_rendering()
-    r.update_scene(robot.data, camera="cam")
+    r.update_scene(robot.data, camera=robot.cam_names[cam])
     out = r.render().copy()
     r.disable_depth_rendering()
     r.disable_segmentation_rendering()
     return out
 
 
-def _maps(robot):
+def _maps(robot, cam=0):
     """Robot mask (eroded, to stay off silhouette edges), body id and depth per pixel at the home pose."""
-    seg = _render(robot, "seg")
-    depth = _render(robot, "depth")
+    seg = _render(robot, "seg", cam)
+    depth = _render(robot, "depth", cam)
     geom = seg[..., 0]
     is_geom = seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)
     body = np.where(is_geom, robot.model.geom_bodyid[np.clip(geom, 0, None)], 0)
@@ -42,9 +42,10 @@ def _maps(robot):
     return mask, body, depth
 
 
-def _backproject(robot, px, body, depth):
+def _backproject(robot, px, body, depth, cam=0):
     """Body-local 3D point and link for each home-frame pixel. Used only to score the results."""
-    K, R, t = robot.cam["K"], robot.cam["R_cw"], robot.cam["t_cw"]
+    c = robot.cams[cam]
+    K, R, t = c["K"], c["R_cw"], c["t_cw"]
     xi, yi = np.round(px).astype(int).T
     z = depth[yi, xi]
     Xc = np.stack([(px[:, 0] - K[0, 2]) / K[0, 0] * z, (px[:, 1] - K[1, 2]) / K[1, 1] * z, z], axis=1)
@@ -67,17 +68,18 @@ def _spread(cand, kept, n, min_distance, seed=0):
     return np.array(new, np.float32).reshape(-1, 2)
 
 
-def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3, fill: bool = False):
+def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: int = 3, fill: bool = False,
+                  cam: int = 0):
     """Corners on the robot in the home frame, then evenly spread mask pixels until max_points.
     Returns (pixels [P,2], body-local points [P,3], link [P])."""
-    mask, body, depth = _maps(robot)
+    mask, body, depth = _maps(robot, cam)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     pts = cv2.goodFeaturesToTrack(gray, max_points, 0.001, min_distance, mask=mask, blockSize=5)
     px = pts.reshape(-1, 2)
     if fill:
         cand = np.argwhere(mask > 0)[:, ::-1].astype(np.float32)
         px = np.concatenate([px, _spread(cand, px, max_points - len(px), min_distance)])
-    local, link = _backproject(robot, px, body, depth)
+    local, link = _backproject(robot, px, body, depth, cam)
     return px, local, link
 
 
@@ -198,4 +200,115 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
     err = np.linalg.norm(tracks - orc, axis=-1)
     stats = dict(points=len(px), zoomed_points=n_zoom, frames=int(got[-1]) + 1, visible_frac=float(visible.mean()),
                  err_median_px=float(np.median(err[visible])), err_p90_px=float(np.percentile(err[visible], 90)))
+    return tracks, visible, weight, stats
+
+
+def _seen_by(robot, cam, local, link, maps, depth_tol=0.02):
+    """Pixels of body-local points in camera cam at the home pose, and whether that camera sees each
+    one: inside the robot mask, on the same link, and not hidden behind something nearer."""
+    mask, body, depth = maps
+    Xw = np.einsum("pij,pj->pi", robot.data.xmat[np.array(robot.body_ids)[link]].reshape(-1, 3, 3), local) \
+        + robot.data.xpos[np.array(robot.body_ids)[link]]
+    c = robot.cams[cam]
+    z = (Xw @ c["R_cw"].T + c["t_cw"])[:, 2]
+    px = robot.project(Xw, cam)
+    h, w = mask.shape
+    xi, yi = np.round(px).astype(int).T
+    inside = (xi >= 0) & (xi < w) & (yi >= 0) & (yi < h) & (z > 0)
+    xi, yi = np.clip(xi, 0, w - 1), np.clip(yi, 0, h - 1)
+    same = body[yi, xi] == np.array(robot.body_ids)[link]
+    ok = inside & (mask[yi, xi] > 0) & same & (np.abs(depth[yi, xi] - z) < depth_tol)
+    return px.astype(np.float32), ok
+
+
+def pick_points_multi(robot, max_points: int = 150, fill: bool = False):
+    """Pick points in every camera's home frame (max_points per camera) and look for each of them in the
+    other cameras. Sets them as the robot's points. Returns (first frame per camera, body-local points,
+    link per point, per camera: (pixels [P, 2], which points it sees [P]))."""
+    robot.reset()
+    C = len(robot.cams)
+    rgb0 = [robot.render(c).copy() for c in range(C)]
+    maps = [_maps(robot, c) for c in range(C)]
+    picked = [select_points(robot, rgb0[c], max_points, fill=fill, cam=c)[1:] for c in range(C)]
+    local, link = (np.concatenate(a) for a in zip(*picked))
+    robot.set_points(local, link)
+    return rgb0, local, link, [_seen_by(robot, c, local, link, maps[c]) for c in range(C)]
+
+
+def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapir", checkpoint: str | None = None,
+                               max_points: int = 150, fps: int = 20, move_s: float = 0.8, hold_s: float = 0.5,
+                               average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False):
+    """Every camera of the robot films the same run. Returns tracks [C, T, P, 2], visible [C, T, P],
+    weight [C, T, P] and stats.
+
+    Points are picked in each camera's home frame (max_points per camera). Every point is then looked
+    for in the other cameras: where another camera sees it too, it is tracked there as well, so it can
+    be triangulated. In the simulator the match comes from the known geometry; on a real rig it comes
+    from matching image features along the epipolar line, which a calibrated rig makes easy."""
+    C = len(robot.cams)
+    rgb0, local, link, query = pick_points_multi(robot, max_points, fill)
+    P = len(local)
+
+    per_cmd = int(round(move_s * fps)) + int(round(hold_s * fps))
+    settled = [0] + [k * per_cmd for k in range(1, len(commands))]
+    n_avg = max(1, int(round(average_s * fps)))
+    window = {s: list(range(max(0, s - n_avg + 1), s + 1)) for s in settled}
+    window[0] = [0]
+    keep_set = {f for w in window.values() for f in w}
+    settled_set = set(settled)
+    oracle = {}
+    trks, outs = [], [dict() for _ in range(C)]
+    for c in range(C):
+        px_c = query[c][0][query[c][1]]
+        trk = TapirTracker(checkpoint, size=size, chunk=chunk) if tracker == "tapir" else LKTracker()
+        trk.start(rgb0[c], px_c)
+        trks.append(trk)
+
+    def on_frame(i, rgb):
+        for c in range(C):
+            img = rgb if c == 0 else robot.render(c)
+            if tracker == "tapir":
+                if i > 0:
+                    trks[c].step(img, i, keep=i in keep_set)
+            else:
+                if i > 0:
+                    p, a = trks[c].step(img)
+                else:
+                    p, a = query[c][0][query[c][1]].copy(), np.ones(int(query[c][1].sum()), bool)
+                if i in keep_set:
+                    outs[c][i] = (p, a.astype(float))
+        if i in settled_set:
+            oracle[i] = (robot.data.xpos[robot.body_ids].copy(), robot.data.xmat[robot.body_ids].copy())
+
+    got = run_video(robot, commands, on_frame, fps=fps, move_s=move_s, hold_s=hold_s)
+    assert list(got) == settled
+    T = len(settled)
+    tracks = np.zeros((C, T, P, 2))
+    visible = np.zeros((C, T, P), bool)
+    weight = np.zeros((C, T, P))
+    stats = dict(points=P, frames=int(got[-1]) + 1, cameras=C)
+    errs = []
+    for c in range(C):
+        if tracker == "tapir":
+            idx, tr, conf = trks[c].finish()
+            outs[c] = {f: (tr[j], conf[j]) for j, f in enumerate(idx)}
+        t_c, v_c, w_c = _settle(outs[c], settled, window)
+        sel = query[c][1]
+        tracks[c][:, sel], visible[c][:, sel], weight[c][:, sel] = t_c, v_c, w_c
+
+        def proj(pos):
+            xpos, xmat = pos
+            R = xmat.reshape(-1, 3, 3)[link]
+            return robot.project(np.einsum("pij,pj->pi", R, local) + xpos[link], c)
+
+        orc = np.array([proj(oracle[i]) for i in settled])
+        e = np.linalg.norm(tracks[c] - orc, axis=-1)[visible[c]]
+        errs.append(e)
+        stats[f"cam{c}_points"] = int(sel.sum())
+        stats[f"cam{c}_err_median_px"] = float(np.median(e))
+    both = visible.all(0)[0]
+    e = np.concatenate(errs)
+    stats.update(visible_frac=float(visible.sum() / max(1, sum(q[1].sum() for q in query) * T)),
+                 seen_by_all_cams=int(both.sum()),
+                 err_median_px=float(np.median(e)), err_p90_px=float(np.percentile(e, 90)))
     return tracks, visible, weight, stats

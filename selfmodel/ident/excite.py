@@ -34,3 +34,13 @@ def collect(robot, commands: np.ndarray) -> np.ndarray:
         robot.command(u)
         tracks.append(robot.observe())
     return np.array(tracks)
+
+
+def collect_all(robot, commands: np.ndarray) -> np.ndarray:
+    """Like collect, for every camera of the robot: tracks [C, T, P, 2]."""
+    robot.reset()
+    tracks = []
+    for u in commands:
+        robot.command(u)
+        tracks.append(robot.observe_all())
+    return np.array(tracks).transpose(1, 0, 2, 3)

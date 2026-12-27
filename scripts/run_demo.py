@@ -2,7 +2,8 @@
 
     python scripts/run_demo.py --seed 0 --joints 4
     python scripts/run_demo.py --seed 3 --joints 4 --slide-prob 0.3 --render
-    python scripts/run_demo.py --robot ur5                 # a real robot's URDF (scripts/get_robots.sh first)
+    python scripts/run_demo.py --seed 0 --cameras 2 --tracker tapir     # calibrated stereo rig
+    python scripts/run_demo.py --robot ur5 --cameras 2 --cube 0.08 --place-camera   # a real robot's URDF
 """
 
 from __future__ import annotations
@@ -22,11 +23,12 @@ if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", 
     os.environ.setdefault("MUJOCO_GL", "egl")  # must be set before mujoco is imported
 
 from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
-from selfmodel.ident.excite import collect, schedule  # noqa: E402
+from selfmodel.ident.excite import collect, collect_all, schedule  # noqa: E402
 from selfmodel.ident.export import dh_parameters, to_urdf  # noqa: E402
 from selfmodel.ident.fit import identify  # noqa: E402
+from selfmodel.ident.fit_multiview import identify_multiview  # noqa: E402
 from selfmodel.ident.structure import discover  # noqa: E402
-from selfmodel.sim.record import SimRobot, random_camera  # noqa: E402
+from selfmodel.sim.record import SimRobot, random_camera, rig_from, second_camera  # noqa: E402
 from selfmodel.sim.robot_gen import random_arm  # noqa: E402
 
 
@@ -82,23 +84,31 @@ def main():
     ap.add_argument("--known-focal", action="store_true", help="use the true focal length (a calibrated camera)")
     ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit (scipy least_squares)")
     ap.add_argument("--f-scale", type=float, default=2.0, help="pixel error where the robust loss starts to flatten")
+    ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
+    ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
+    ap.add_argument("--rig", choices=["calibrated", "estimate"], default="calibrated",
+                    help="two cameras: calibrated = known intrinsics and relative pose (metric scale); "
+                         "estimate = known intrinsics only, relative pose fitted (scale = camera spacing)")
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
+    multi = args.cameras > 1
     if args.robot:
         from selfmodel.sim.urdf_robot import UrdfRobot, load_arm, make_spec
 
         arm, robot_def = load_arm(args.robot, args.robots_dir, cube=args.cube)
         spec = make_spec(args.robot, arm, robot_def.home, rng)
-        cam = random_camera(rng, spec)
-        robot = UrdfRobot(arm, spec, cam, rng, noise_px=args.noise, textured=args.speckle)
-        if args.place_camera:
-            robot.place_camera(rng)
-            cam = robot.cam
     else:
         spec = random_arm(rng, args.joints, p_slide=args.slide_prob)
-        cam = random_camera(rng, spec)
-        robot = SimRobot(spec, cam, rng, noise_px=args.noise)
+    cam = random_camera(rng, spec)
+    cams = [cam] + ([second_camera(spec, cam, args.cam_angle)] if multi else [])
+    if args.robot:
+        robot = UrdfRobot(arm, spec, cams, rng, noise_px=args.noise, textured=args.speckle)
+        if args.place_camera:
+            robot.choose_cameras(rng, args.cam_angle)
+            cams, cam = robot.cams, robot.cam
+    else:
+        robot = SimRobot(spec, cams, rng, noise_px=args.noise)
     n = spec.n_joints
     run_name = f"{args.robot}_seed{args.seed}" if args.robot else f"seed{args.seed}"
     out = Path(args.out) / run_name
@@ -109,17 +119,20 @@ def main():
     tstats, visible, weight = {}, None, None
     if args.tracker == "oracle":
         if args.seen_points:
-            from selfmodel.perception.pipeline import select_points
+            from selfmodel.perception.pipeline import pick_points_multi
 
-            robot.reset()
-            _, local, link = select_points(robot, robot.render(), args.max_points, fill=True)
-            robot.set_points(local, link)
-        tracks = collect(robot, cmds)
+            seen = pick_points_multi(robot, args.max_points, fill=True)[-1]
+            visible = np.repeat(np.stack([ok for _, ok in seen])[:, None], len(cmds), axis=1)  # [C, T, P]
+            visible = visible if multi else visible[0]
+        tracks = collect_all(robot, cmds) if multi else collect(robot, cmds)
     else:
-        from selfmodel.perception.pipeline import collect_video_tracks
+        from selfmodel.perception.pipeline import collect_video_tracks, collect_video_tracks_multi
 
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
-        cache = Path(args.cache) / (f"{run_name}{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}{f'_cube{args.cube}' if args.cube else ''}_j{n}_s{args.slide_prob}_{args.tracker}{size}"
+        stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
+        setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
+                 f"{f'_cube{args.cube}' if args.cube else ''}")
+        cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}_c{len(cmds)}.npz")
         if cache.exists():  # tracking is the slow part; reuse it when only the fit changes
             z = np.load(cache, allow_pickle=True)
@@ -127,29 +140,41 @@ def main():
             robot.set_points(z["local"], z["link"])
         else:
             t_track = time.time()
-            tracks, visible, weight, tstats = collect_video_tracks(
-                robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk, fill=args.fill,
-                sweeps=sweeps, zoom_last=args.zoom_last,
-                zoom_fallback=args.zoom_fallback)
+            if multi:
+                if args.zoom_last:
+                    raise SystemExit("--zoom-last is not supported with --cameras 2 yet")
+                tracks, visible, weight, tstats = collect_video_tracks_multi(
+                    robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
+                    fill=args.fill)
+            else:
+                tracks, visible, weight, tstats = collect_video_tracks(
+                    robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
+                    fill=args.fill, sweeps=sweeps, zoom_last=args.zoom_last, zoom_fallback=args.zoom_fallback)
             tstats["seconds"] = time.time() - t_track
             cache.parent.mkdir(parents=True, exist_ok=True)
             np.savez(cache, tracks=tracks, visible=visible, weight=weight, stats=tstats, local=robot.local_pts, link=robot.true_link)
         print(f"      {args.tracker} tracker: {tstats['frames']} video frames, {tstats['visible_frac']:.0%} of "
               f"observations visible, error vs true points median {tstats['err_median_px']:.2f} px, "
               f"90th percentile {tstats['err_p90_px']:.2f} px; render + track {tstats['seconds']:.0f} s")
-    print(f"[1/5] excitation: {len(cmds)} commands, {tracks.shape[1]} tracked points ({args.tracker})")
+    print(f"[1/5] excitation: {len(cmds)} commands, {tracks.shape[-2]} tracked points ({args.tracker}), "
+          f"{len(cams)} camera(s)")
 
-    st = discover(tracks, sweeps, home, visible=visible)
+    st = discover(tracks, sweeps, home, visible=visible, commands=cmds)
     print(f"[2/5] structure: {len(st.link_signature)} links, parent channel per channel {st.channel_parent.tolist()}")
 
-    model = identify(tracks, cmds, sweeps, st, (cam["width"], cam["height"]), rng,
-                     visible=weight if args.weighted else visible,
-                     loss=args.loss, f_scale=args.f_scale, focal=float(cam["K"][0, 0]) if args.known_focal else None)
+    if multi:  # intrinsics come from calibration; the relative pose too unless --rig estimate
+        model = identify_multiview(tracks, cmds, sweeps, st, rig_from(cams), rng,
+                                   visible=weight if args.weighted else visible, estimate_rig=args.rig == "estimate",
+                                   loss=args.loss, f_scale=args.f_scale)
+    else:
+        model = identify(tracks, cmds, sweeps, st, (cam["width"], cam["height"]), rng,
+                         visible=weight if args.weighted else visible,
+                         loss=args.loss, f_scale=args.f_scale, focal=float(cam["K"][0, 0]) if args.known_focal else None)
     print(f"[3/5] fit done in {time.time() - t0:.0f} s")
 
     gt = robot.ground_truth()
     geo = geometry_errors(model, gt, st)
-    s = geo["scale"]  # stands in for one known length on a real robot
+    s = geo["scale"]  # stands in for one known length on a real robot (1 for a calibrated stereo rig)
     rows, _, _ = dh_parameters(model, scale=s)
     (out / "robot.urdf").write_text(to_urdf(model, scale=s, name=f"identified_{run_name}"))
     with open(out / "dh.csv", "w") as fh:
@@ -165,6 +190,9 @@ def main():
 
     print(f"\n  tree correct: {geo['tree_correct']}   joint types correct: {geo['types_correct']}   "
           f"focal error {geo['focal_err_pct']:.2f}%")
+    if geo["metric"]:
+        print(f"  metric model from the calibrated rig, scored without the true scale; its scale is off by "
+              f"{geo['scale_err_pct']:.2f}%")
     print("  channel  type(true/est)   axis err   axis position err   gain err")
     for r in geo["joints"]:
         print(f"  {r['channel']:>7}  {r['type_true']:>5}/{r['type_est']:<5}     {r['axis_err_deg']:6.2f} deg"

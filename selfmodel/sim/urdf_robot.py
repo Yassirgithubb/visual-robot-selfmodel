@@ -18,7 +18,7 @@ import mujoco
 import numpy as np
 import trimesh
 
-from .record import SimRobot, random_camera
+from .record import SimRobot, random_camera, second_camera
 from .robot_gen import JointSpec, _fmt
 
 
@@ -226,7 +226,7 @@ class UrdfArm:
         return v[np.argmax(np.linalg.norm(v, axis=1))]
 
 
-def _mjcf(arm: UrdfArm, folder: Path, cam: dict, textured: bool) -> str:
+def _mjcf(arm: UrdfArm, folder: Path, cams: list, names: list, textured: bool) -> str:
     assets, bodies = [], []
     for b, parts in enumerate(arm.meshes):
         by_color = {}
@@ -252,6 +252,9 @@ def _mjcf(arm: UrdfArm, folder: Path, cam: dict, textured: bool) -> str:
                                    '<inertial pos="0 0 0" mass="0.3" diaginertia="0.001 0.001 0.001"/>')
         bodies.append(f'<body name="link{b}" pos="{_fmt(T[:3, 3])}" quat="{_fmt(q)}">{joint}{"".join(geoms)}')
     n = len(arm.meshes) - 1
+    cam = cams[0]
+    cam_xml = "".join(f'<camera name="{nm}" pos="{_fmt(c["eye"])}" xyaxes="{_fmt(c["xyaxes"])}" fovy="{c["fovy"]}"/>'
+                      for nm, c in zip(names, cams))
     acts = "".join(f'<position name="a{i}" joint="j{i}" kp="{400 if arm.kind[i] == "hinge" else 4000}"/>' for i in range(1, n + 1))
     return f"""<mujoco model="urdf_arm">
 <compiler meshdir="{folder}"/>
@@ -263,7 +266,7 @@ def _mjcf(arm: UrdfArm, folder: Path, cam: dict, textured: bool) -> str:
 <worldbody>
 <light pos="0 0 3" dir="0 0 -1" diffuse=".8 .8 .8"/><light pos="2 2 2" dir="-1 -1 -1" diffuse=".4 .4 .4"/>
 <geom name="floor" type="plane" size="2 2 .1" material="grid" contype="0" conaffinity="0"/>
-<camera name="cam" pos="{_fmt(cam['eye'])}" xyaxes="{_fmt(cam['xyaxes'])}" fovy="{cam['fovy']}"/>
+{cam_xml}
 {"".join(bodies)}<site name="ee" pos="{_fmt(arm.tip())}" size="0.01"/>{"</body>" * (n + 1)}
 </worldbody><actuator>{acts}</actuator></mujoco>"""
 
@@ -302,14 +305,17 @@ def make_spec(name: str, arm: UrdfArm, home, rng: np.random.Generator, shuffle_c
 class UrdfRobot(SimRobot):
     """SimRobot built from a URDF. Oracle points are sampled on the visual meshes, evenly by area."""
 
-    def __init__(self, arm: UrdfArm, spec: UrdfSpec, cam: dict, rng: np.random.Generator, points_per_link: int = 30,
+    def __init__(self, arm: UrdfArm, spec: UrdfSpec, cam, rng: np.random.Generator, points_per_link: int = 30,
                  noise_px: float = 0.5, settle_s: float = 1.0, textured: bool = False):
-        self.spec, self.cam, self.rng, self.noise_px = spec, cam, rng, noise_px
+        self.spec, self.rng, self.noise_px = spec, rng, noise_px
+        self.cams = list(cam) if isinstance(cam, (list, tuple)) else [cam]
+        self.cam = self.cams[0]
+        self.cam_names = ["cam"] + [f"cam{i + 1}" for i in range(1, len(self.cams))]
         self.settle_steps = int(settle_s / 0.002)
         self.n = spec.n_joints
         self._renderer = None
         with tempfile.TemporaryDirectory() as tmp:  # MuJoCo keeps its own copy of the meshes
-            self.model = mujoco.MjModel.from_xml_string(_mjcf(arm, Path(tmp), cam, textured))
+            self.model = mujoco.MjModel.from_xml_string(_mjcf(arm, Path(tmp), self.cams, self.cam_names, textured))
         self.data = mujoco.MjData(self.model)
         pts = [trimesh.sample.sample_surface(trimesh.util.concatenate([m for m, _ in parts]), points_per_link,
                                              seed=int(rng.integers(2**31)))[0] for parts in arm.meshes]
@@ -318,34 +324,38 @@ class UrdfRobot(SimRobot):
         self.body_ids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, f"link{b}") for b in range(self.n + 1)]
         self.reset()
 
-    def set_camera(self, cam: dict):
-        """Move the camera (same image size and field of view)."""
-        self.cam = cam
-        x, y = cam["xyaxes"][:3], cam["xyaxes"][3:]
-        R = np.eye(4)
-        R[:3, :3] = np.stack([x, y, np.cross(x, y)], axis=1)
-        self.model.cam_pos[0] = cam["eye"]
-        self.model.cam_quat[0] = trimesh.transformations.quaternion_from_matrix(R)
+    def set_cameras(self, cams: list):
+        """Move the cameras (same number, image size and field of view)."""
+        assert len(cams) == len(self.cams)
+        self.cams, self.cam = list(cams), cams[0]
+        for name, cam in zip(self.cam_names, cams):
+            i = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, name)
+            x, y = cam["xyaxes"][:3], cam["xyaxes"][3:]
+            R = np.eye(4)
+            R[:3, :3] = np.stack([x, y, np.cross(x, y)], axis=1)
+            self.model.cam_pos[i] = cam["eye"]
+            self.model.cam_quat[i] = trimesh.transformations.quaternion_from_matrix(R)
         mujoco.mj_forward(self.model, self.data)
 
-    def visible_pixels(self) -> np.ndarray:
-        """Pixels each link covers in the current image."""
+    def visible_pixels(self, cam: int = 0) -> np.ndarray:
+        """Pixels each link covers in one camera's current image."""
         from ..perception.pipeline import _render
 
-        seg = _render(self, "seg")
+        seg = _render(self, "seg", cam)
         g = seg[..., 0][seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)]
-        count = np.bincount(self.model.geom_bodyid[g], minlength=self.model.nbody)
-        return count[self.body_ids]
+        return np.bincount(self.model.geom_bodyid[g], minlength=self.model.nbody)[self.body_ids]
 
-    def place_camera(self, rng: np.random.Generator, tries: int = 24):
-        """Choose the random viewpoint that shows the least visible moving link best at the home pose,
-        as someone setting up a camera would. Uses the rendered image only, not the kinematics."""
+    def choose_cameras(self, rng: np.random.Generator, angle_deg: float = 45.0, tries: int = 24):
+        """Choose the random viewpoint (or pair, angle_deg apart) that shows the least visible moving link
+        best at the home pose, as someone setting up cameras would. With two cameras every link should be
+        seen by both, so that it can be triangulated. Uses rendered images only, not the kinematics."""
         self.reset()
         best = None
         for _ in range(tries):
             cam = random_camera(rng, self.spec)
-            self.set_camera(cam)
-            score = self.visible_pixels()[1:].min()
+            cams = [cam] + ([second_camera(self.spec, cam, angle_deg)] if len(self.cams) == 2 else [])
+            self.set_cameras(cams)
+            score = min(self.visible_pixels(c)[1:].min() for c in range(len(cams)))
             if best is None or score > best[0]:
-                best = (score, cam)
-        self.set_camera(best[1])
+                best = (score, cams)
+        self.set_cameras(best[1])

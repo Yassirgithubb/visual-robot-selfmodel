@@ -77,7 +77,7 @@ def test_tool_cube_sits_past_the_tip(toy):
 def test_moving_the_camera_moves_the_rendered_camera(toy):
     _, _, robot, rng = toy
     cam = random_camera(rng, robot.spec)
-    robot.set_camera(cam)
+    robot.set_cameras([cam])
     i = mujoco.mj_name2id(robot.model, mujoco.mjtObj.mjOBJ_CAMERA, "cam")
     R = robot.data.cam_xmat[i].reshape(3, 3).T  # rows: right, up, backward
     assert np.allclose(R * [[1], [-1], [-1]], cam["R_cw"], atol=1e-5)

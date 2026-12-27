@@ -166,6 +166,8 @@ What real robots needed:
 
 With one camera the failures are fits that settle in a wrong solution (every joint off), even though the tree and joint types are right. The second camera removes them.
 
+First run with a real tracker (TAPIR at 256 px on rendered video, two cameras, Cauchy loss with `--f-scale 1.5`): the SO-101 passes. Track error is 1.8 px (median), axis errors are 0.4-3.5 deg, position errors 0.3-1.7 % of arm, and the scale is off by 0.2 %. The other ten arms have not been run with a real tracker yet. On a 4-core CPU one arm takes 35-50 minutes.
+
 Limits of this test: the arms are simulated, gravity and self-collision are off, the robot mask comes from the simulator, and a few UR commands dip up to 9 cm below the table plane. A real run needs a collision check on the commands.
 
 ## Known limits and next steps

@@ -223,14 +223,20 @@ def _seen_by(robot, cam, local, link, maps, depth_tol=0.02):
 
 def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapir", checkpoint: str | None = None,
                                max_points: int = 150, fps: int = 20, move_s: float = 0.8, hold_s: float = 0.5,
-                               average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False):
+                               average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False,
+                               sweeps: dict | None = None, zoom_last: int = 0, zoom_fallback: bool = True):
     """Every camera of the robot films the same run. Returns tracks [C, T, P, 2], visible [C, T, P],
     weight [C, T, P] and stats.
 
     Points are picked in each camera's home frame (max_points per camera). Every point is then looked
     for in the other cameras: where another camera sees it too, it is tracked there as well, so it can
     be triangulated. In the simulator the match comes from the known geometry; on a real rig it comes
-    from matching image features along the epipolar line, which a calibrated rig makes easy."""
+    from matching image features along the epipolar line, which a calibrated rig makes easy.
+
+    zoom_last (TAPIR only, needs sweeps): as in collect_video_tracks, in every camera. The most distal
+    link is found from both cameras' tracks; each camera adds up to zoom_last points on it (tracked in
+    that camera only) and tracks the link again with a crop that follows it. zoom_fallback keeps the
+    first pass where the zoomed pass is unsure."""
     robot.reset()
     C = len(robot.cams)
     rgb0 = [robot.render(c).copy() for c in range(C)]
@@ -279,19 +285,63 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
     got = run_video(robot, commands, on_frame, fps=fps, move_s=move_s, hold_s=hold_s)
     assert list(got) == settled
     T = len(settled)
-    tracks = np.zeros((C, T, P, 2))
-    visible = np.zeros((C, T, P), bool)
-    weight = np.zeros((C, T, P))
-    stats = dict(points=P, frames=int(got[-1]) + 1, cameras=C)
-    errs = []
+    raw = []  # per camera: global point index of each tracker column, and its (frame -> (tracks, conf)) output
     for c in range(C):
         if tracker == "tapir":
-            idx, tr, conf = trks[c].finish()
+            idx, tr, conf = trks[c].finish(release=not zoom_last)
             outs[c] = {f: (tr[j], conf[j]) for j, f in enumerate(idx)}
-        t_c, v_c, w_c = _settle(outs[c], settled, window)
-        sel = query[c][1]
-        tracks[c][:, sel], visible[c][:, sel], weight[c][:, sel] = t_c, v_c, w_c
+        raw.append([np.flatnonzero(query[c][1]), outs[c]])
 
+    def assemble(P):
+        tracks = np.zeros((C, T, P, 2))
+        visible = np.zeros((C, T, P), bool)
+        weight = np.zeros((C, T, P))
+        for c, (cols, out) in enumerate(raw):
+            t_c, v_c, w_c = _settle(out, settled, window)
+            tracks[c][:, cols], visible[c][:, cols], weight[c][:, cols] = t_c, v_c, w_c
+        return tracks, visible, weight
+
+    tracks, visible, weight = assemble(P)
+    n_zoom = 0
+    if tracker == "tapir" and zoom_last:
+        st = discover(tracks, sweeps, 0, visible=visible)
+        leaf = max(range(len(st.chains)), key=lambda li: (len(st.chains[li]), -li))
+        robot.reset()
+        for c in range(C):
+            cols, out = raw[c]
+            idx = sorted(out)
+            tr = np.array([out[f][0] for f in idx])
+            conf = np.array([out[f][1] for f in idx])
+            d = np.flatnonzero(st.point_link[cols] == leaf)
+            if len(d) < 3:
+                continue
+            mask, body, depth = maps[c]
+            pxc = query[c][0][cols]
+            near = np.zeros_like(mask)
+            for x, y in np.round(pxc[d]).astype(int):
+                cv2.circle(near, (int(x), int(y)), 8, 1, -1)
+            cand = np.argwhere((mask > 0) & (near > 0))[:, ::-1].astype(np.float32)
+            extra = _spread(cand, pxc, zoom_last, 2)
+            z_tr, z_cf = trks[c].track_zoomed(np.concatenate([pxc[d], extra]), tr[:, d], conf[:, d])
+            sure = (z_cf[:, :len(d)] > 0.5) | (not zoom_fallback)
+            tr[:, d] = np.where(sure[..., None], z_tr[:, :len(d)], tr[:, d])
+            conf[:, d] = np.where(sure, z_cf[:, :len(d)], conf[:, d])
+            tr, conf = np.concatenate([tr, z_tr[:, len(d):]], 1), np.concatenate([conf, z_cf[:, len(d):]], 1)
+            if len(extra):
+                e_local, e_link = _backproject(robot, extra, body, depth, c)
+                cols = np.concatenate([cols, P + np.arange(len(extra))])
+                P += len(extra)
+                local, link = np.concatenate([local, e_local]), np.concatenate([link, e_link])
+                query[c] = (np.concatenate([query[c][0], np.zeros((len(extra), 2), np.float32)]), None)
+            raw[c] = [cols, {f: (tr[j], conf[j]) for j, f in enumerate(idx)}]
+            n_zoom += len(d) + len(extra)
+        for c in range(C):
+            trks[c].release()
+        robot.set_points(local, link)
+        tracks, visible, weight = assemble(P)
+    stats = dict(points=P, zoomed_points=n_zoom, frames=int(got[-1]) + 1, cameras=C)
+    errs = []
+    for c in range(C):
         def proj(pos):
             xpos, xmat = pos
             R = xmat.reshape(-1, 3, 3)[link]
@@ -300,11 +350,11 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
         orc = np.array([proj(oracle[i]) for i in settled])
         e = np.linalg.norm(tracks[c] - orc, axis=-1)[visible[c]]
         errs.append(e)
-        stats[f"cam{c}_points"] = int(sel.sum())
+        stats[f"cam{c}_points"] = int(len(raw[c][0]))
         stats[f"cam{c}_err_median_px"] = float(np.median(e))
     both = visible.all(0)[0]
     e = np.concatenate(errs)
-    stats.update(visible_frac=float(visible.sum() / max(1, sum(q[1].sum() for q in query) * T)),
+    stats.update(visible_frac=float(visible.sum() / max(1, sum(len(r[0]) for r in raw) * T)),
                  seen_by_all_cams=int(both.sum()),
                  err_median_px=float(np.median(e)), err_p90_px=float(np.percentile(e, 90)))
     return tracks, visible, weight, stats

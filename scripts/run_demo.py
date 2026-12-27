@@ -70,6 +70,8 @@ def main():
                     help="TAPIR: add up to N points on the most distal link and track it again with a crop that follows it")
     ap.add_argument("--zoom-fallback", action="store_true",
                     help="with --zoom-last: keep the first pass where the zoomed pass is not confident")
+    ap.add_argument("--no-zoom-fallback", action="store_true",
+                    help="two cameras with --zoom-last: use the zoomed pass even where it is unsure")
     ap.add_argument("--weighted", action="store_true", help="weight each observation in the fit by tracker confidence")
     ap.add_argument("--known-focal", action="store_true", help="use the true focal length (a calibrated camera)")
     ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit (scipy least_squares)")
@@ -102,7 +104,7 @@ def main():
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         cache = Path(args.cache) / (f"seed{args.seed}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
-                                    f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}_c{len(cmds)}.npz")
+                                    f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         if cache.exists():  # tracking is the slow part; reuse it when only the fit changes
             z = np.load(cache, allow_pickle=True)
             tracks, visible, weight, tstats = z["tracks"], z["visible"], z["weight"], z["stats"].item()
@@ -110,11 +112,9 @@ def main():
         else:
             t_track = time.time()
             if multi:
-                if args.zoom_last:
-                    raise SystemExit("--zoom-last is not supported with --cameras 2 yet")
                 tracks, visible, weight, tstats = collect_video_tracks_multi(
                     robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
-                    fill=args.fill)
+                    fill=args.fill, sweeps=sweeps, zoom_last=args.zoom_last, zoom_fallback=not args.no_zoom_fallback)
             else:
                 tracks, visible, weight, tstats = collect_video_tracks(
                     robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,

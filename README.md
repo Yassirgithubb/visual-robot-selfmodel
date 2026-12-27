@@ -59,6 +59,7 @@ Each run writes `outputs/seed<N>/robot.urdf`, `dh.csv` and `metrics.json`. Examp
 
 ```
 selfmodel/sim/robot_gen.py      random serial arm -> MJCF, hidden command model (gain, offset, channel shuffle)
+selfmodel/sim/urdf_robot.py     real robots from URDF files, same interface as the random arms
 selfmodel/sim/record.py         MuJoCo robot + camera, oracle point tracks, ground truth
 selfmodel/ident/excite.py       excitation schedule, data collection
 selfmodel/ident/structure.py    links and kinematic tree from sweeps
@@ -136,6 +137,36 @@ Windows: recent PyTorch and MuJoCo wheels need an up-to-date Microsoft Visual C+
 - Make the stage-A fit robust to bad tracks when there are many points, so seed 1 stops diverging. For example, drop the worst tracks per channel before stage B, and make stage A reject implausible focal lengths.
 - Use the zoomed tracks only where the first pass agrees with them, to get seed 2's gain without losing seed 0.
 - Speed up the fit's Jacobian (sparse, or on the GPU) so that more points are practical.
+
+## Real robots (URDFs)
+
+`--robot NAME` swaps the random arm for a real robot's URDF, with its real meshes, joint layout and joint limits. Eleven arms are set up in `sim/urdf_robot.py`: UR3, UR5, UR10, Franka Panda, KUKA iiwa 7, xArm6, xArm7, Kinova Jaco (6 joints), Unitree Z1, SO-100 and SO-101. The URDF is used to simulate the robot and to score the result. The identification never sees it.
+
+```bash
+bash scripts/get_robots.sh        # about 210 MB from PyPI, into robots/ (not committed)
+python scripts/run_demo.py --robot panda --cameras 2 --seen-points --place-camera
+python scripts/run_demo.py --robot ur5 --cameras 2 --seen-points --place-camera --cube 0.08
+python scripts/benchmark.py --robots all --seeds 0-1 --extra "--cameras 2 --seen-points --place-camera"
+```
+
+Results with simulated point positions (0.5 px noise). Gate: correct tree and joint types, axis error < 4 deg and position error < 2 % of arm on every joint.
+
+| Setup | Runs passing | Worst axis error in passing runs | Worst position error in passing runs |
+| --- | --- | --- | --- |
+| Two cameras, only points they can see, cube on bare flanges, chosen viewpoint | **22 / 22** | 0.9 deg | 0.2 % |
+| Two cameras, only points they can see, no cube, random viewpoint | 13 / 22 | 1.0 deg | 0.2 % |
+| One camera with a known focal length, only points it can see, cube, chosen viewpoint (seed 0) | 8 / 11 | 1.7 deg | 0.2 % |
+| The same with the focal length estimated (seed 0) | 6 / 11 | 1.7 deg | 1.0 % |
+| One camera, points sampled all over the robot (as in the random-arm benchmark), old structure step | 21 / 22 | 1.3 deg | 0.3 % |
+
+What real robots needed:
+- **Something to see on the last link.** The UR arms, the iiwa and the xArms end in a flange a few centimetres wide that turns about its own centre. The camera gets 0 to 2 points on it, so the last joint cannot be measured. All 9 failures without help are on these arms, 8 of them on the last joint. `--cube 0.08` mounts an 8 cm patterned cube, which stands in for a gripper or a marker block. Arms that carry a gripper or hand (Panda, Kinova, Z1, SO-100/101) do not need it.
+- **A viewpoint that shows every link.** `--place-camera` tries 24 random viewpoints and keeps the one where the least visible link covers the most pixels, as a person setting up the cameras would.
+- **A better structure step.** A roll joint often points straight at the wrist, so everything past it moves only 1 to 3 px. The fixed 3 px threshold then split links at random and once swapped two joints (xArm7). The step now compares each point's motion over the whole sweep with the tracking noise, and lets clearly still points decide the joint order. Structure alone, one camera, with the cube and chosen viewpoint: 132 of 132 runs correct (128 before).
+
+With one camera the failures are fits that settle in a wrong solution (every joint off), even though the tree and joint types are right. The second camera removes them.
+
+Limits of this test: the arms are simulated, gravity and self-collision are off, the robot mask comes from the simulator, and a few UR commands dip up to 9 cm below the table plane. A real run needs a collision check on the commands.
 
 ## Known limits and next steps
 

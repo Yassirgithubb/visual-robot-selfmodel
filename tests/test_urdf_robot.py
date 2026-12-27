@@ -82,3 +82,19 @@ def test_moving_the_camera_moves_the_rendered_camera(toy):
     R = robot.data.cam_xmat[i].reshape(3, 3).T  # rows: right, up, backward
     assert np.allclose(R * [[1], [-1], [-1]], cam["R_cw"], atol=1e-5)
     assert np.allclose(robot.data.cam_xpos[i], cam["eye"])
+
+
+def test_joint_order_when_a_roll_joint_barely_moves_the_wrist():
+    """As on the xArm7: joint 1 turns link 1 clearly, but points straight at link 2, which moves only 1-3 px."""
+    rng = np.random.default_rng(0)
+    cmds, sweeps, home = schedule(2, rng, n_random=0)
+    link = np.repeat([0, 1, 2], 20)
+    slope = np.zeros((2, 60, 2))
+    slope[0, link == 1, 0] = rng.uniform(4, 8, 20)
+    slope[0, link == 2, 0] = rng.uniform(1.5, 3, 20)
+    slope[1, link == 2, 1] = rng.uniform(5, 20, 20)
+    home_px = rng.uniform(100, 300, (60, 2))
+    tracks = home_px + np.einsum("tk,kpc->tpc", cmds, slope) + rng.normal(scale=0.5, size=(len(cmds), 60, 2))
+    st = discover(tracks, sweeps, home, commands=cmds)
+    assert st.channel_parent.tolist() == [-1, 0]
+    assert (st.point_link == link).mean() > 0.95

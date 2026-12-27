@@ -5,3 +5,5 @@ torch>=2.2
 pillow>=10
 pytest>=8
 opencv-python-headless>=4.9
+trimesh>=4.0
+pycollada

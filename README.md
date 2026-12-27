@@ -164,7 +164,7 @@ One camera gave 26 of 28 with axis errors of 0.2-1.4 deg and needed the true sca
 
 ### Results with real TAPIR tracks
 
-CPU run in progress (256 px, 125 commands, seeds 0-4). Seed 0: tree and types correct, worst axis errors 1.85, 1.85, 0.97 and 11.2 deg (one camera at 256 px: 1.7, 2.4, 2.0, 25 deg), metric scale off by 0.12 %.
+CPU run in progress (256 px, 125 commands, seeds 0-4). Seed 0: tree and types correct, worst axis errors 1.85, 1.85, 0.97 and 11.2 deg (one camera at 256 px: 1.7, 2.4, 2.0, 25 deg), metric scale off by 0.12 %. Seed 1 (the arm that diverged with one camera and many points): it now converges, with tree and types correct, worst axis errors 1.5, 0.1, 9.0 and 3.2 deg, scale off by 0.10 %. Tracking error on this arm was higher (3.3 px median).
 
 With perfect tracks on exactly the same points and visibility, the same fit gives 0.05, 0.00, 0.01 and 0.04 deg. So the tracker is the limit. Measured against the simulator, TAPIR's tracks lag behind large motions: tracked displacements are 3-6 % shorter than the true ones (median along-motion error -0.5 to -1 px at 10-100 px displacement), which biases the gains low. The last link, with the fewest points, suffers most. Next: the zoomed last-link pass (`--zoom-last`, now also for two cameras) and 512 px tracking on the GPU.
 

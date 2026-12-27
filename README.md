@@ -64,7 +64,8 @@ selfmodel/sim/record.py         MuJoCo robot + camera, oracle point tracks, grou
 selfmodel/ident/excite.py       excitation schedule, data collection
 selfmodel/ident/structure.py    links and kinematic tree from sweeps
 selfmodel/ident/kinematics.py   PoE kinematics in torch
-selfmodel/ident/fit.py          stage A per-channel fits, stage B bundle adjustment
+selfmodel/ident/fit.py          one camera: stage A per-channel fits, stage B bundle adjustment
+selfmodel/ident/fit_multiview.py  two or more calibrated cameras: triangulation, RANSAC stage A, sparse bundle adjustment
 selfmodel/ident/export.py       DH and URDF export
 selfmodel/control/reach.py      pixel-target IK and visual servoing
 selfmodel/evaluation/metrics.py scoring against ground truth
@@ -138,6 +139,43 @@ Windows: recent PyTorch and MuJoCo wheels need an up-to-date Microsoft Visual C+
 - Use the zoomed tracks only where the first pass agrees with them, to get seed 2's gain without losing seed 0.
 - Speed up the fit's Jacobian (sparse, or on the GPU) so that more points are practical.
 
+## Two cameras (stereo rig)
+
+From now on the arm is filmed by two cameras. `--cameras 2` adds a second camera at the same distance, `--cam-angle` degrees (default 45) further round the arm. Both film the same run.
+
+What the second view changes (`ident/fit_multiview.py`):
+- **Depth is measured, not inferred.** Points seen by both cameras are triangulated at every settled frame.
+- **Robust stage A, in closed form.** For each channel's sweep, the rigid motion of its downstream points is fitted with RANSAC, so bad tracks are voted out instead of pulling the fit (the cause of the one-camera failures on arm 1). The rotations and translations give each joint's type, axis, axis point and gain directly. The joint type is chosen by comparing how well a revolute and a prismatic joint explain the 3D motion.
+- **Stage B** bundle-adjusts reprojection error in both cameras over every frame. Its Jacobian is sparse (point columns are written analytically), so a 4-joint arm with 150-200 points fits in about 15 s instead of minutes.
+- **Metric scale.** With a calibrated rig (`--rig calibrated`, the default: intrinsics plus the pose of camera 2 relative to camera 1, from one checkerboard session with OpenCV `stereoCalibrate`) the model comes out in metres. It is scored without the true scale. `--rig estimate` uses only the intrinsics and fits the relative pose too (from the essential matrix, then bundle adjustment); the scale is then the camera spacing.
+- Points seen by only one camera are still used: their depth comes from the motion.
+- In the simulator, a point picked in one view is found in the other from the known geometry. On a real rig this match comes from feature matching along the epipolar line.
+
+### Results with perfect tracks (0.5 px noise)
+
+| Benchmark (2 cameras, 45 deg apart, calibrated) | Arms passing gate | Worst axis error per arm | Worst axis position error | Scale error |
+| --- | --- | --- | --- | --- |
+| 4 revolute joints, seeds 0-9 | 10 / 10 | 0.05-0.20 deg | 0.01-0.04 % of arm | under 0.01 % |
+| 4 joints, 25 % prismatic, seeds 0-9 | 10 / 10 | 0.05-0.20 deg | 0.01-0.04 % | under 0.01 % |
+| 4 joints, 50 % prismatic, seeds 0-9 | 10 / 10 | 0.06-0.53 deg | 0.00-0.03 % | under 0.01 % |
+| 6 joints, seeds 0-7 | 8 / 8 | 0.05-0.20 deg | 0.01-0.06 % | under 0.01 % |
+| 4 joints, 50 % prismatic, rig estimated, seeds 0-5 | 6 / 6 | similar | similar | (camera spacing) |
+
+One camera gave 26 of 28 with axis errors of 0.2-1.4 deg and needed the true scale. Seed 5, a one-camera failure, passes.
+
+### Results with real TAPIR tracks
+
+CPU run in progress (256 px, 125 commands, seeds 0-4). Seed 0: tree and types correct, worst axis errors 1.85, 1.85, 0.97 and 11.2 deg (one camera at 256 px: 1.7, 2.4, 2.0, 25 deg), metric scale off by 0.12 %. Seed 1 (the arm that diverged with one camera and many points): it now converges, with tree and types correct, worst axis errors 1.5, 0.1, 9.0 and 3.2 deg, scale off by 0.10 %. Tracking error on this arm was higher (3.3 px median).
+
+With perfect tracks on exactly the same points and visibility, the same fit gives 0.05, 0.00, 0.01 and 0.04 deg. So the tracker is the limit. Measured against the simulator, TAPIR's tracks lag behind large motions: tracked displacements are 3-6 % shorter than the true ones (median along-motion error -0.5 to -1 px at 10-100 px displacement), which biases the gains low. The last link, with the fewest points, suffers most. Next: the zoomed last-link pass (`--zoom-last`, now also for two cameras) and 512 px tracking on the GPU.
+
+```bash
+python scripts/run_demo.py --seed 0 --cameras 2                                    # perfect tracks
+python scripts/run_demo.py --seed 0 --cameras 2 --tracker tapir --random-cmds 100  # TAPIR in both cameras
+python scripts/run_demo.py --seed 0 --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100   # GPU
+python scripts/benchmark.py --seeds 0-9 --extra "--cameras 2"
+```
+
 ## Real robots (URDFs)
 
 `--robot NAME` swaps the random arm for a real robot's URDF, with its real meshes, joint layout and joint limits. Eleven arms are set up in `sim/urdf_robot.py`: UR3, UR5, UR10, Franka Panda, KUKA iiwa 7, xArm6, xArm7, Kinova Jaco (6 joints), Unitree Z1, SO-100 and SO-101. The URDF is used to simulate the robot and to score the result. The identification never sees it.
@@ -166,7 +204,9 @@ What real robots needed:
 
 With one camera the failures are fits that settle in a wrong solution (every joint off), even though the tree and joint types are right. The second camera removes them.
 
-First run with a real tracker (TAPIR at 256 px on rendered video, two cameras, Cauchy loss with `--f-scale 1.5`): the SO-101 passes. Track error is 1.8 px (median), axis errors are 0.4-3.5 deg, position errors 0.3-1.7 % of arm, and the scale is off by 0.2 %. The other ten arms have not been run with a real tracker yet. On a 4-core CPU one arm takes 35-50 minutes.
+First run with a real tracker (TAPIR at 256 px on rendered video, two cameras, Cauchy loss with `--f-scale 1.5`): the SO-101 passes. Track error is 1.8 px (median), axis errors are 0.4-3.5 deg, position errors 0.3-1.7 % of arm, and the scale is off by 0.2 %.
+
+The UR5 with the cube fails: track error is also 1.9 px, and joints 1 to 4 are within 1.1 deg and 1.9 %, but the last joint is 52 deg off and the one before it 5.7 deg. The cube is only about 20-25 px wide in the image, so it carries 17 usable points with errors that are large for its size. The next things to try are the zoomed last-link pass and 512 px tracking on a GPU. The other nine arms have not been run with a real tracker yet. On a 4-core CPU one arm takes 25-50 minutes.
 
 Limits of this test: the arms are simulated, gravity and self-collision are off, the robot mask comes from the simulator, and a few UR commands dip up to 9 cm below the table plane. A real run needs a collision check on the commands.
 
@@ -174,5 +214,5 @@ Limits of this test: the arms are simulated, gravity and self-collision are off,
 
 - **Local minima.** Stage A can lock onto a wrong axis for a joint, as on seed 5 with the closer camera. Multi-start in stage B, or rechecking joints with a high residual, is the next fix.
 - **Quasi-static commands.** Each command is held until the arm settles. Delays, velocity and torque commands, backlash and coupled joints are phase 4.
-- **Scale.** Scale needs one known length, a depth camera or a second view.
+- **Scale.** One camera needs one known length. A calibrated stereo rig gives metres directly.
 - **Serial chains and trees only.** Closed loops and soft robots need the Jacobian-field fallback described in the plan.

@@ -25,18 +25,27 @@ class Structure:
 
 def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float = 3.0,
              min_frac: float = 0.03, visible: np.ndarray | None = None) -> Structure:
-    """visible [T, P]: tracker visibility. A point not seen in some channel's sweep cannot be
-    placed and gets link -1 (left out of the fit)."""
+    """tracks [T, P, 2], or [C, T, P, 2] for C cameras watching the same points.
+    visible [T, P] (or [C, T, P]): tracker visibility. A point not seen in some channel's sweep
+    cannot be placed and gets link -1 (left out of the fit). With several cameras a point counts
+    as moved when it moved in any camera that saw it: a motion along one camera's line of sight
+    is plain to see in another."""
+    if tracks.ndim == 3:
+        tracks = tracks[None]
+        visible = None if visible is None else visible[None]
     n = len(sweeps)
-    P = tracks.shape[1]
-    vis = np.ones(tracks.shape[:2], bool) if visible is None else visible.astype(bool)
+    C, _, P, _ = tracks.shape
+    vis = np.ones(tracks.shape[:3], bool) if visible is None else visible.astype(bool)
     disp = np.zeros((n, P))
     seen = np.ones(P, bool)
     for k, frames in sweeps.items():
-        d = np.linalg.norm(np.nan_to_num(tracks[frames] - tracks[home][None]), axis=-1)
-        d = np.where(vis[frames], d, 0.0)
-        disp[k] = d.max(axis=0)
-        seen &= vis[frames].any(axis=0) & vis[home]
+        seen_k = np.zeros(P, bool)
+        for c in range(C):
+            d = np.linalg.norm(np.nan_to_num(tracks[c, frames] - tracks[c, home][None]), axis=-1)
+            d = np.where(vis[c, frames] & vis[c, home], d, 0.0)
+            disp[k] = np.maximum(disp[k], d.max(axis=0))
+            seen_k |= vis[c, frames].any(axis=0) & vis[c, home]
+        seen &= seen_k
     moved = disp > thresh_px
 
     sigs = [frozenset(np.flatnonzero(moved[:, i]).tolist()) for i in range(P)]

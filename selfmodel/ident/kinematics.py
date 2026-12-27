@@ -93,6 +93,8 @@ class KinematicModel:
     point_link: np.ndarray
     chains: list
     channel_parent: np.ndarray
+    rig: list | None = None  # several cameras: per camera K, R, t relative to camera 0 (None = one camera)
+    metric: bool = False  # True when a calibrated stereo rig fixed the scale (units are metres)
 
     def predict_points(self, u: np.ndarray) -> np.ndarray:
         t = lambda a: torch.as_tensor(np.asarray(a, dtype=float))
@@ -100,14 +102,19 @@ class KinematicModel:
                         t(np.nan_to_num(self.X0)), t(np.atleast_2d(u)))
         return X.numpy()
 
-    def predict_pixels(self, u: np.ndarray) -> np.ndarray:
+    def predict_pixels(self, u: np.ndarray, cam: int = 0) -> np.ndarray:
         X = self.predict_points(u)
-        return self.f * X[..., :2] / X[..., 2:3] + self.c
+        if cam == 0:
+            return self.f * X[..., :2] / X[..., 2:3] + self.c
+        c = self.rig[cam]
+        Xc = X @ c["R"].T + c["t"]
+        return c["K"][0, 0] * Xc[..., :2] / Xc[..., 2:3] + c["K"][:2, 2]
 
     def scaled(self, s: float) -> "KinematicModel":
         g = self.g.copy()
         for k, ty in enumerate(self.types):
             if ty == "slide":
                 g[k] *= s
+        rig = None if self.rig is None else [dict(c, t=c["t"] * s) for c in self.rig]
         return KinematicModel(self.types, self.w.copy(), self.p * s, g, self.f, self.c.copy(), self.X0 * s,
-                              self.point_link, self.chains, self.channel_parent)
+                              self.point_link, self.chains, self.channel_parent, rig, self.metric and s == 1)

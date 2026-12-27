@@ -3,6 +3,9 @@
 Tracks are "oracle" tracks: points sampled on each link's surface, projected with
 the true camera, plus pixel noise. Occlusion is ignored at this stage. A real
 tracker replaces this in phase 3 of the roadmap.
+
+A robot can be watched by several cameras (a stereo rig). Camera 0 is the reference:
+all identified geometry lives in its frame.
 """
 
 from __future__ import annotations
@@ -29,28 +32,59 @@ def look_at_camera(eye: np.ndarray, target: np.ndarray):
 
 def random_camera(rng: np.random.Generator, spec: ArmSpec, width=640, height=480, fovy=45.0):
     reach = spec.arm_length + spec.base_height
-    target = np.array([0.0, 0.0, 0.45 * reach])
     az = rng.uniform(0, 2 * np.pi)
     el = np.deg2rad(rng.uniform(15, 40))
     dist = rng.uniform(1.7, 2.1) * reach
+    return place_camera(spec, az, el, dist / reach, width, height, fovy)
+
+
+def place_camera(spec: ArmSpec, az: float, el: float, dist_reach: float, width=640, height=480, fovy=45.0):
+    """Camera on a sphere around the arm (az, el in radians, distance in multiples of the reach)."""
+    reach = spec.arm_length + spec.base_height
+    target = np.array([0.0, 0.0, 0.45 * reach])
+    dist = dist_reach * reach
     eye = target + dist * np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
     R_cw, t_cw, xyaxes = look_at_camera(eye, target)
     f = (height / 2) / np.tan(np.deg2rad(fovy) / 2)
     K = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1.0]])
-    return dict(eye=eye, R_cw=R_cw, t_cw=t_cw, xyaxes=xyaxes, K=K, fovy=fovy, width=width, height=height)
+    return dict(eye=eye, R_cw=R_cw, t_cw=t_cw, xyaxes=xyaxes, K=K, fovy=fovy, width=width, height=height,
+                az=az, el=el, dist_reach=dist_reach)
+
+
+def second_camera(spec: ArmSpec, cam: dict, angle_deg: float = 45.0, el_deg: float | None = None):
+    """A second camera at the same distance, angle_deg further round the arm. Uses no random numbers,
+    so a seed gives the same arm and first camera with one or two cameras."""
+    el = cam["el"] if el_deg is None else np.deg2rad(el_deg)
+    return place_camera(spec, cam["az"] + np.deg2rad(angle_deg), el, cam["dist_reach"], cam["width"], cam["height"],
+                        cam["fovy"])
+
+
+def rig_from(cams: list) -> list:
+    """Each camera's pose relative to camera 0 (X_i = R X_0 + t) and intrinsics: what stereo calibration gives."""
+    R0, t0 = cams[0]["R_cw"], cams[0]["t_cw"]
+    out = []
+    for c in cams:
+        R = c["R_cw"] @ R0.T
+        out.append(dict(K=c["K"].copy(), R=R, t=c["t_cw"] - R @ t0, width=c["width"], height=c["height"]))
+    return out
 
 
 class SimRobot:
     """A simulated arm that accepts command vectors and returns tracked 2D points."""
 
-    def __init__(self, spec: ArmSpec, cam: dict, rng: np.random.Generator,
+    def __init__(self, spec: ArmSpec, cam, rng: np.random.Generator,
                  points_per_link: int = 30, noise_px: float = 0.5, settle_s: float = 1.0):
+        """cam: one camera dict, or a list of them (camera 0 is the reference)."""
         self.spec = spec
-        self.cam = cam
+        self.cams = list(cam) if isinstance(cam, (list, tuple)) else [cam]
+        self.cam = self.cams[0]
+        self.cam_names = ["cam"] + [f"cam{i + 1}" for i in range(1, len(self.cams))]
         self.rng = rng
         self.noise_px = noise_px
         self.settle_steps = int(settle_s / 0.002)
-        xml = to_mjcf(spec, [("cam", cam["eye"], cam["xyaxes"], cam["fovy"])], cam["width"], cam["height"])
+        cam = self.cam
+        xml = to_mjcf(spec, [(nm, c["eye"], c["xyaxes"], c["fovy"]) for nm, c in zip(self.cam_names, self.cams)],
+                      cam["width"], cam["height"])
         self.model = mujoco.MjModel.from_xml_string(xml)
         self.data = mujoco.MjData(self.model)
         self.n = spec.n_joints
@@ -114,26 +148,31 @@ class SimRobot:
             out[m] = self.local_pts[m] @ R.T + self.data.xpos[bid]
         return out
 
-    def project(self, Xw: np.ndarray) -> np.ndarray:
-        Xc = Xw @ self.cam["R_cw"].T + self.cam["t_cw"]
+    def project(self, Xw: np.ndarray, cam: int = 0) -> np.ndarray:
+        c = self.cams[cam]
+        Xc = Xw @ c["R_cw"].T + c["t_cw"]
         uv = Xc[:, :2] / Xc[:, 2:3]
-        K = self.cam["K"]
+        K = c["K"]
         return uv * K[0, 0] + K[:2, 2]
 
-    def observe(self, noise: bool = True) -> np.ndarray:
-        uv = self.project(self.world_points())
+    def observe(self, noise: bool = True, cam: int = 0) -> np.ndarray:
+        uv = self.project(self.world_points(), cam)
         if noise and self.noise_px > 0:
             uv = uv + self.rng.normal(scale=self.noise_px, size=uv.shape)
         return uv
+
+    def observe_all(self, noise: bool = True) -> np.ndarray:
+        """[C, P, 2]: the tracked points in every camera."""
+        return np.stack([self.observe(noise, c) for c in range(len(self.cams))])
 
     def ee_pixel(self) -> np.ndarray:
         sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "ee")
         return self.project(self.data.site_xpos[sid][None])[0]
 
-    def render(self) -> np.ndarray:
+    def render(self, cam: int = 0) -> np.ndarray:
         if self._renderer is None:
             self._renderer = mujoco.Renderer(self.model, self.cam["height"], self.cam["width"])
-        self._renderer.update_scene(self.data, camera="cam")
+        self._renderer.update_scene(self.data, camera=self.cam_names[cam])
         return self._renderer.render()
 
     # ----- ground truth (for scoring only) -----------------------------------------
@@ -156,5 +195,5 @@ class SimRobot:
             types=[self.spec.joints[j].type for j in perm],
             gains=np.array([self.spec.joints[j].gain for j in perm]),
             channel_parent=ch_parent, points_cam=Xc, point_link=self.true_link,
-            K=self.cam["K"], arm_length=self.spec.arm_length,
+            K=self.cam["K"], arm_length=self.spec.arm_length, rig=rig_from(self.cams),
         )

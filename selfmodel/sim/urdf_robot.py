@@ -9,7 +9,6 @@ and are used only for scoring.
 
 from __future__ import annotations
 
-import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +22,9 @@ from .robot_gen import JointSpec, _fmt
 
 
 CUBE_RGB = np.array([0.9, 0.6, 0.2])
+# MuJoCo before 3.2 asks for shell inertia on the geom, later versions on the mesh.
+_OLD_SHELL = tuple(int(v) for v in mujoco.__version__.split(".")[:2]) < (3, 2)
+_MESH_SHELL, _GEOM_SHELL = ("", ' shellinertia="true"') if _OLD_SHELL else (' inertia="shell"', "")
 
 
 @dataclass
@@ -226,8 +228,9 @@ class UrdfArm:
         return v[np.argmax(np.linalg.norm(v, axis=1))]
 
 
-def _mjcf(arm: UrdfArm, folder: Path, cams: list, names: list, textured: bool) -> str:
-    assets, bodies = [], []
+def _mjcf(arm: UrdfArm, cams: list, names: list, textured: bool) -> tuple[str, dict]:
+    """Returns the MJCF text and the mesh files it refers to, {name: bytes}."""
+    assets, bodies, files = [], [], {}
     for b, parts in enumerate(arm.meshes):
         by_color = {}
         for m, c in parts:
@@ -238,26 +241,25 @@ def _mjcf(arm: UrdfArm, folder: Path, cams: list, names: list, textured: bool) -
             name = f"b{b}_{i}"
             pattern = textured or c == tuple(np.round(CUBE_RGB, 2))  # the tool cube always has its pattern
             for s, start in enumerate(range(0, len(m.faces), 150000)):  # MuJoCo reads at most 200k faces per STL
-                trimesh.Trimesh(m.vertices, m.faces[start:start + 150000]).export(folder / f"{name}_{s}.stl")
-                assets.append(f'<mesh name="{name}_{s}" file="{name}_{s}.stl" inertia="shell"/>')
+                files[f"{name}_{s}.stl"] = trimesh.Trimesh(m.vertices, m.faces[start:start + 150000]).export(file_type="stl")
+                assets.append(f'<mesh name="{name}_{s}" file="{name}_{s}.stl"{_MESH_SHELL}/>')
                 look = f'material="{name}"' if pattern else f'rgba="{_fmt(c)} 1"'
-                geoms.append(f'<geom type="mesh" mesh="{name}_{s}" {look} contype="0" conaffinity="0" mass="0"/>')
+                geoms.append(f'<geom type="mesh" mesh="{name}_{s}" {look} contype="0" conaffinity="0" mass="0"{_GEOM_SHELL}/>')
             if pattern:
                 assets.append(f'<texture name="{name}" type="cube" builtin="flat" mark="random" random="0.4" '
                               f'rgb1="{_fmt(c)}" markrgb="{_fmt(0.35 * np.array(c) + 0.1)}" width="32" height="32"/>')
                 assets.append(f'<material name="{name}" texture="{name}"/>')
         T = arm.pose[b]
         q = trimesh.transformations.quaternion_from_matrix(T)
-        joint = "" if b == 0 else (f'<joint name="j{b}" type="{arm.kind[b]}" axis="{_fmt(arm.axis[b])}" damping="20" armature="0.01"/>'
-                                   '<inertial pos="0 0 0" mass="0.3" diaginertia="0.001 0.001 0.001"/>')
+        joint = "" if b == 0 else f'<joint name="j{b}" type="{arm.kind[b]}" axis="{_fmt(arm.axis[b])}" damping="20" armature="0.01"/>'
+        joint += '<inertial pos="0 0 0" mass="0.3" diaginertia="0.001 0.001 0.001"/>'
         bodies.append(f'<body name="link{b}" pos="{_fmt(T[:3, 3])}" quat="{_fmt(q)}">{joint}{"".join(geoms)}')
     n = len(arm.meshes) - 1
     cam = cams[0]
     cam_xml = "".join(f'<camera name="{nm}" pos="{_fmt(c["eye"])}" xyaxes="{_fmt(c["xyaxes"])}" fovy="{c["fovy"]}"/>'
                       for nm, c in zip(names, cams))
     acts = "".join(f'<position name="a{i}" joint="j{i}" kp="{400 if arm.kind[i] == "hinge" else 4000}"/>' for i in range(1, n + 1))
-    return f"""<mujoco model="urdf_arm">
-<compiler meshdir="{folder}"/>
+    xml = f"""<mujoco model="urdf_arm">
 <option gravity="0 0 0" timestep="0.002"/>
 <visual><global offwidth="{cam['width']}" offheight="{cam['height']}"/><map znear="0.005"/></visual>
 <statistic extent="1"/>
@@ -269,6 +271,7 @@ def _mjcf(arm: UrdfArm, folder: Path, cams: list, names: list, textured: bool) -
 {cam_xml}
 {"".join(bodies)}<site name="ee" pos="{_fmt(arm.tip())}" size="0.01"/>{"</body>" * (n + 1)}
 </worldbody><actuator>{acts}</actuator></mujoco>"""
+    return xml, files
 
 
 def load_arm(name: str, robots_dir: str | Path, cube: float = 0.0) -> tuple[UrdfArm, RobotDef]:
@@ -314,8 +317,7 @@ class UrdfRobot(SimRobot):
         self.settle_steps = int(settle_s / 0.002)
         self.n = spec.n_joints
         self._renderer = None
-        with tempfile.TemporaryDirectory() as tmp:  # MuJoCo keeps its own copy of the meshes
-            self.model = mujoco.MjModel.from_xml_string(_mjcf(arm, Path(tmp), self.cams, self.cam_names, textured))
+        self.model = mujoco.MjModel.from_xml_string(*_mjcf(arm, self.cams, self.cam_names, textured))
         self.data = mujoco.MjData(self.model)
         pts = [trimesh.sample.sample_surface(trimesh.util.concatenate([m for m, _ in parts]), points_per_link,
                                              seed=int(rng.integers(2**31)))[0] for parts in arm.meshes]

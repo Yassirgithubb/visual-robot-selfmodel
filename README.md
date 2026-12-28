@@ -169,6 +169,18 @@ CPU run in progress (256 px, 125 commands, seeds 0-4). Seed 0: tree and types co
 
 With perfect tracks on exactly the same points and visibility, the same fit gives 0.05, 0.00, 0.01 and 0.04 deg. So the tracker is the limit. Measured against the simulator, TAPIR's tracks lag behind large motions: tracked displacements are 3-6 % shorter than the true ones (median along-motion error -0.5 to -1 px at 10-100 px displacement), which biases the gains low. The last link, with the fewest points, suffers most. Next: the zoomed last-link pass (`--zoom-last`, now also for two cameras) and 512 px tracking on the GPU.
 
+### GPU results (RTX 3070, 512 px, 100 random commands, seeds 0-4)
+
+Gate: tree and joint types correct, every axis < 4 deg, every axis position < 2 % of arm. Worst axis error per arm, deg:
+
+| Setting | Arm 0 | Arm 1 | Arm 2 | Arm 3 | Arm 4 | Passing |
+| --- | --- | --- | --- | --- | --- | --- |
+| Two cameras | 7.1 | 7.6 | 12.4 | 1.0 | 5.8 | 1 / 5 |
+| + `--zoom-last 100` | 4.3 | 2.0 | 5.8 | 1.3 | 2.3 | 3 / 5 |
+| + `--iterate 3` (kept round) | 3.0 | 1.6 | 6.6 | 0.9 | 1.8 | 4 / 5 |
+
+All positions stay under 2 % of arm length and the metric scale is within 0.17 %. The loop's first round cuts tracking error by 16-39 % (for example 1.47 -> 0.90 px on arm 2) and lowers every position error; the second round changes almost nothing, so on every arm the loop stopped after round 2 and kept round 1. Arm 2's last joint stays near 6.6 deg in every round even at 0.9 px tracking, so it is limited by how few points pin down that link, not by tracking. Known flaw: on arm 0, round 2 brought the last joint from 3.0 to 1.8 deg but barely moved the held-out pixel error, so the stop rule kept round 1. Note that the `--iterate` run holds 20 % of the random commands out of the fit, so its round 0 is not identical to the zoom-only run. Time per arm: about 12 min for tracking and the first fit, then about 12.5 min per extra round.
+
 ```bash
 python scripts/run_demo.py --seed 0 --cameras 2                                    # perfect tracks
 python scripts/run_demo.py --seed 0 --cameras 2 --tracker tapir --random-cmds 100  # TAPIR in both cameras

@@ -99,7 +99,7 @@ def main():
                     help="two cameras with --zoom-last: use the zoomed pass even where it is unsure")
     ap.add_argument("--weighted", action="store_true", help="weight each observation in the fit by tracker confidence")
     ap.add_argument("--known-focal", action="store_true", help="use the true focal length (a calibrated camera)")
-    ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit (scipy least_squares)")
+    ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit: linear, soft_l1 or cauchy")
     ap.add_argument("--f-scale", type=float, default=2.0, help="pixel error where the robust loss starts to flatten")
     ap.add_argument("--iterate", type=int, default=0, metavar="N",
                     help="two cameras + TAPIR: up to N rounds of re-tracking every link with a crop that follows the "

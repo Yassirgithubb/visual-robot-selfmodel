@@ -128,7 +128,7 @@ def identify_free(tracks, weight, q, rig, ref: int, rng, start: int = 8, grow: f
             link = np.where(last[0] > 0, n, -1)
         use = np.flatnonzero((link > 0) & (wgt.sum((0, 1)) > 0))
         pb = MVProblem(obs[:, :, use], wgt[:, :, use], u[fr], ["hinge"] * n, chains, link[use], rig, unit_gain=unit_gain)
-        xj, Xu, r = solve(pb, xj, X0[use], max_nfev=nfev, loss="soft_l1", f_scale=2.0)
+        xj, Xu, r = solve(pb, xj, X0[use], max_iter=nfev, loss="soft_l1", f_scale=2.0)
         X0[use] = Xu
         rms = float(np.sqrt((r ** 2).sum() / max(1, 2 * (wgt[:, :, use] > 0).sum())))
         msg = f"  window ±{W}: {len(use)} points, rms {rms:.2f} px, links {np.bincount(link[link > 0], minlength=n + 1)[1:].tolist()}"
@@ -145,7 +145,7 @@ def identify_free(tracks, weight, q, rig, ref: int, rng, start: int = 8, grow: f
         X0 = np.where((link > 0)[:, None], X_new, X0)
         use = np.flatnonzero(link > 0)
         pb = MVProblem(tracks[:, :, use], weight[:, :, use], u, ["hinge"] * n, chains, link[use], rig, unit_gain=unit_gain)
-        xj, Xu, r = solve(pb, xj, X0[use], max_nfev=2 * nfev, loss="soft_l1", f_scale=2.0)
+        xj, Xu, r = solve(pb, xj, X0[use], max_iter=2 * nfev, loss="soft_l1", f_scale=2.0)
         X0[use] = Xu
         if verbose:
             msg = f"  final: {len(use)} points, rms {float(np.sqrt((r ** 2).sum() / max(1, 2 * (weight[:, :, use] > 0).sum()))):.2f} px"

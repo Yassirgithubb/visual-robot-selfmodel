@@ -11,9 +11,9 @@ Stage A (robust, closed form): triangulate every tracked point at every settled 
 each channel's sweep, fit the rigid motion of its downstream points with RANSAC, so bad tracks
 are voted out instead of pulling the fit. The rotations and translations give each joint's
 type, axis, axis point and gain directly.
-Stage B: bundle adjustment of reprojection error in every camera over every frame. The
-Jacobian is sparse: point columns are written analytically, the few joint (and rig) columns
-come from torch forward-mode autodiff.
+Stage B: bundle adjustment of reprojection error in every camera over every frame, solved by
+Levenberg-Marquardt with the points eliminated exactly. The point blocks of the Jacobian are
+written analytically, the few joint (and rig) columns come from torch forward-mode autodiff.
 
 All geometry lives in camera 0's frame.
 """
@@ -24,9 +24,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 import numpy as np
-import scipy.sparse as sp
 import torch
-from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 from .kinematics import KinematicModel, link_transforms, skew
@@ -230,8 +228,8 @@ def _residual(pb, S, xj, X0):
     return torch.cat(out + [prior])
 
 
-def _point_jacobian(pb, S, xj, X0):
-    """d residual / d X0, analytically: block (c, t, p) = sw * dproj/dXc * R_c * R_link(t, p)."""
+def _point_blocks(pb, S, xj, X0):
+    """[C, T, P, 2, 3]: d residual / d X0, analytically: block (c, t, p) = sw * dproj/dXc * R_c * R_link(t, p)."""
     with torch.no_grad():
         w, p, g, J, cams = _unpack(pb, xj)
         Rl, tl = _link_RT(pb, w, p, g, S["u"])
@@ -247,40 +245,73 @@ def _point_jacobian(pb, S, xj, X0):
                              torch.stack([zero, K[1, 1] * iz, -K[1, 1] * Xc[..., 1] * iz ** 2], -1)], -2)  # [T,P,2,3]
             blk = torch.einsum("tpij,jk,tpkl->tpil", D, R, Rl) * S["sw"][c][..., None, None]
             blocks.append(blk)
-        B = torch.stack(blocks).numpy()  # [C, T, P, 2, 3]
-    rows = np.arange(C * T * P * 2).reshape(C, T, P, 2)[..., None].repeat(3, -1)
-    cols = (3 * np.arange(P))[None, None, :, None, None] + np.arange(3)[None, None, None, None, :]
-    cols = np.broadcast_to(cols, rows.shape)
-    keep = B != 0
-    return rows[keep], cols[keep], B[keep]
+        return torch.stack(blocks).numpy()
 
 
-def solve(pb: MVProblem, xj0: np.ndarray, X00: np.ndarray, max_nfev: int = 100, loss: str = "soft_l1",
-          f_scale: float = 2.0):
+def _robust(s: np.ndarray, loss: str, f_scale: float):
+    """Robust cost and weight for squared pixel errors s."""
+    q = s / f_scale ** 2
+    if loss == "cauchy":
+        return f_scale ** 2 * np.log1p(q), 1 / (1 + q)
+    if loss == "soft_l1":
+        return 2 * f_scale ** 2 * (np.sqrt(1 + q) - 1), 1 / np.sqrt(1 + q)
+    if loss == "linear":
+        return s, np.ones_like(s)
+    raise ValueError(loss)
+
+
+def solve(pb: MVProblem, xj0: np.ndarray, X00: np.ndarray, max_iter: int = 100, loss: str = "soft_l1",
+          f_scale: float = 2.0, tol: float = 1e-7):
+    """Levenberg-Marquardt with the points eliminated exactly (Schur complement), as in photogrammetry.
+
+    Joint axes near the tip are weakly tied to the points: turning such an axis a lot while shifting its
+    points a little hardly changes the error. An iterative least-squares step stalls in that long flat
+    valley, tens of degrees from the minimum. The exact step walks down it in 10 to 30 iterations.
+    The loss applies to each point's pixel distance. Returns (joint parameters, points, residuals)."""
     S = _setup(pb)
     nj, P = len(xj0), len(X00)
-    n_res = pb.weight.size * 2 + (5 if pb.unit_gain else 4) * len(pb.types)
+    C, T, _ = pb.weight.shape
+    m = C * T * P * 2
+    xj, X0 = np.array(xj0, float), np.array(X00, float)
 
-    def split(x):
-        x = torch.as_tensor(x)
-        return x[:nj], x[nj:].reshape(P, 3)
+    def evaluate(xj, X0):
+        r = _residual(pb, S, torch.as_tensor(xj), torch.as_tensor(X0)).numpy()
+        c, w = _robust((r[:m].reshape(-1, 2) ** 2).sum(1), loss, f_scale)
+        return r, w, c.sum() + (r[m:] ** 2).sum()
 
-    def fun(x):
-        xj, X0 = split(x)
-        return _residual(pb, S, xj, X0).numpy()
-
-    def jac(x):
-        xj, X0 = split(x)
-        Jj = torch.func.jacfwd(lambda a: _residual(pb, S, a, X0))(xj).numpy()
-        r, c, v = _point_jacobian(pb, S, xj, X0)
-        Jp = sp.csr_matrix((v, (r, c)), shape=(n_res, 3 * P))
-        return sp.hstack([sp.csr_matrix(Jj), Jp]).tocsr()
-
-    sol = least_squares(fun, np.concatenate([xj0, X00.ravel()]), jac=jac, method="trf", tr_solver="lsmr",
-                        max_nfev=max_nfev, loss=loss, f_scale=f_scale, x_scale="jac")
-    xj, X0 = sol.x[:nj], sol.x[nj:].reshape(P, 3)
-    r = sol.fun[:pb.weight.size * 2].reshape(*pb.weight.shape, 2)
-    return xj, X0, r
+    r, w, cost = evaluate(xj, X0)
+    lam = 1e-3
+    for _ in range(max_iter):
+        x, X = torch.as_tensor(xj), torch.as_tensor(X0)
+        Jj = torch.func.jacfwd(lambda a: _residual(pb, S, a, X))(x).numpy()
+        A, Jprior = Jj[:m].reshape(C * T, P, 2, nj), Jj[m:]
+        B = _point_blocks(pb, S, x, X).reshape(C * T, P, 2, 3)
+        e = r[:m].reshape(C * T, P, 2)
+        W = w.reshape(C * T, P)[..., None, None]
+        WA, WB = A * W, B * W
+        Hjj = WA.reshape(-1, nj).T @ A.reshape(-1, nj) + Jprior.T @ Jprior
+        gj = WA.reshape(-1, nj).T @ e.reshape(-1) + Jprior.T @ r[m:]
+        Hpp = np.einsum("kpia,kpib->pab", WB, B)
+        gp = np.einsum("kpia,kpi->pa", WB, e)
+        Hpj = np.stack([WB[:, p].reshape(-1, 3).T @ A[:, p].reshape(-1, nj) for p in range(P)])
+        diag_p = np.einsum("pii->pi", Hpp)[:, :, None] * np.eye(3)
+        for _ in range(12):
+            Y = np.linalg.solve(Hpp + lam * diag_p + 1e-9 * np.eye(3), np.concatenate([Hpj, gp[:, :, None]], 2))
+            schur = Hjj + np.diag(lam * np.diag(Hjj) + 1e-12) - np.einsum("pai,paj->ij", Hpj, Y[:, :, :-1])
+            dj = -np.linalg.solve(schur, gj - np.einsum("pai,pa->i", Hpj, Y[:, :, -1]))
+            dp = -(Y[:, :, -1] + Y[:, :, :-1] @ dj)
+            r_new, w_new, cost_new = evaluate(xj + dj, X0 + dp)
+            if cost_new < cost:
+                break
+            lam *= 4
+        else:
+            break  # no step helps: converged
+        gain = (cost - cost_new) / cost
+        xj, X0, r, w, cost = xj + dj, X0 + dp, r_new, w_new, cost_new
+        lam = max(lam / 5, 1e-9)
+        if gain < tol:
+            break
+    return xj, X0, r[:m].reshape(C, T, P, 2)
 
 
 def rms_of(r: np.ndarray, weight: np.ndarray) -> float:

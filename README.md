@@ -216,9 +216,38 @@ What real robots needed:
 
 With one camera the failures are fits that settle in a wrong solution (every joint off), even though the tree and joint types are right. The second camera removes them.
 
-First run with a real tracker (TAPIR at 256 px on rendered video, two cameras, Cauchy loss with `--f-scale 1.5`): the SO-101 passes. Track error is 1.8 px (median), axis errors are 0.4-3.5 deg, position errors 0.3-1.7 % of arm, and the scale is off by 0.2 %.
+### Real tracker on the 11 robots
 
-The UR5 with the cube fails: track error is also 1.9 px, and joints 1 to 4 are within 1.1 deg and 1.9 %, but the last joint is 52 deg off and the one before it 5.7 deg. The cube is only about 20-25 px wide in the image, so it carries 17 usable points with errors that are large for its size. The next things to try are the zoomed last-link pass and 512 px tracking on a GPU. The other nine arms have not been run with a real tracker yet. On a 4-core CPU one arm takes 25-50 minutes.
+TAPIR at 512 px on rendered video, two calibrated cameras, 100 random commands, on an RTX 3070 (24-37 min per arm):
+
+```bash
+python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-camera --tracker tapir --size 512 \
+    --random-cmds 100 --zoom-last 100 --iterate 1 --loss cauchy --f-scale 1.5
+```
+
+**No robot passes the gate** (4 deg, 2 % on every joint). Joint order and joint types are right on all 11, and the metric scale is within 0.35 %.
+
+| Robot | Worst axis error | Worst position error | Reach, open loop / with servo (median) |
+| --- | --- | --- | --- |
+| UR3 | 4.7 deg | 2.2 % | 1.9 / 0.7 px |
+| xArm6 | 7.2 deg | 2.2 % | 6.9 / 0.9 px |
+| Z1 | 8.5 deg | 1.0 % | 1.8 / 0.6 px |
+| SO-101 | 11.3 deg | 0.6 % | 1.6 / 0.9 px |
+| UR10 | 12.7 deg | 2.9 % | 2.5 / 0.7 px |
+| iiwa 7 | 13.1 deg | 5.0 % | 9.7 / 0.6 px |
+| UR5 | 16.7 deg | 3.2 % | 2.8 / 0.7 px |
+| Panda | 23.6 deg | 3.5 % | 3.9 / 0.8 px |
+| xArm7 | 36.6 deg | 3.0 % | 3.8 / 0.7 px |
+| Kinova | 40.9 deg | 64.9 % | 48.8 / 1.0 px |
+| SO-100 | 63.4 deg | 6.3 % | 0.8 / 0.7 px |
+
+- **The base end is good, the wrist is not.** Of the first three joints from the base, 29 of 33 are within 4 deg. On nine robots the worst joint is in the forearm or wrist.
+- **Reaching still works.** Four servo steps bring the tool point to about 1 px or less (median) on every robot.
+- **Plain links are not the main cause.** With `--speckle` the UR5's median track error halves (1.0 to 0.5 px) and its positions pass (1.4 %), but joint 5 is still 14.1 deg off.
+- **The iteration round is unreliable here.** It was kept on 7 robots because the held-out error fell. The worst axis improved on 3 of them and got worse on 4. Held-out pixel error is not a good guide to axis accuracy: a joint near the tip can be wrong and still predict the pixels well.
+- **The Kinova fit itself failed** (11 px residual with normal tracking). The cause is not known yet.
+- **Joint order.** With real tracks the base and shoulder joints came out swapped on the UR5, UR10 and xArm6 (and joints 4 and 5 on the Kinova). `ident/order.py` now fits a draft on the sweeps and keeps the order that best predicts the multi-joint commands.
+- An earlier run at 256 px with 40 random commands and no zoom passed on the SO-101 (3.5 deg, 1.7 %) and failed on the UR5 (52 deg on the last joint). The SO-101 pass did not hold up at the settings above.
 
 Limits of this test: the arms are simulated, gravity and self-collision are off, the robot mask comes from the simulator, and a few UR commands dip up to 9 cm below the table plane. A real run needs a collision check on the commands.
 

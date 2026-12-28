@@ -246,7 +246,7 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
 - **Plain links are not the main cause.** With `--speckle` the UR5's median track error halves (1.0 to 0.5 px) and its positions pass (1.4 %), but joint 5 is still 14.1 deg off.
 - **The iteration round is unreliable here.** It was kept on 7 robots because the held-out error fell. The worst axis improved on 3 of them and got worse on 4. Held-out pixel error is not a good guide to axis accuracy: a joint near the tip can be wrong and still predict the pixels well.
 - **The Kinova fit itself failed** (11 px residual with normal tracking). The cause is not known yet.
-- **Joint order.** With real tracks the base and shoulder joints came out swapped on the UR arms and the xArm6. `ident/order.py` now fits a draft on the sweeps and keeps the order that best predicts the multi-joint commands.
+- **Joint order.** With real tracks the base and shoulder joints came out swapped on the UR5, UR10 and xArm6 (and joints 4 and 5 on the Kinova). `ident/order.py` now fits a draft on the sweeps and keeps the order that best predicts the multi-joint commands.
 - An earlier run at 256 px with 40 random commands and no zoom passed on the SO-101 (3.5 deg, 1.7 %) and failed on the UR5 (52 deg on the last joint). The SO-101 pass did not hold up at the settings above.
 
 Limits of this test: the arms are simulated, gravity and self-collision are off, the robot mask comes from the simulator, and a few UR commands dip up to 9 cm below the table plane. A real run needs a collision check on the commands.

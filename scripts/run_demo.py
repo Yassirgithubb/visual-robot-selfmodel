@@ -86,6 +86,11 @@ def main():
     ap.add_argument("--known-focal", action="store_true", help="use the true focal length (a calibrated camera)")
     ap.add_argument("--loss", default="soft_l1", help="robust loss for the fit (scipy least_squares)")
     ap.add_argument("--f-scale", type=float, default=2.0, help="pixel error where the robust loss starts to flatten")
+    ap.add_argument("--iterate", type=int, default=0, metavar="N",
+                    help="two cameras + TAPIR: up to N rounds of re-tracking every link with a crop that follows the "
+                         "fitted model, then refitting; stops when the error on held-out commands stops dropping")
+    ap.add_argument("--holdout-frac", type=float, default=0.2,
+                    help="with --iterate: share of the random commands kept out of the fit to judge each round")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
     ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
     ap.add_argument("--rig", choices=["calibrated", "estimate"], default="calibrated",
@@ -136,7 +141,8 @@ def main():
                  f"{f'_cube{args.cube}' if args.cube else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
-        if cache.exists():  # tracking is the slow part; reuse it when only the fit changes
+        session = None
+        if cache.exists() and not args.iterate:  # tracking is the slow part; reuse it when only the fit changes
             z = np.load(cache, allow_pickle=True)
             tracks, visible, weight, tstats = z["tracks"], z["visible"], z["weight"], z["stats"].item()
             robot.set_points(z["local"], z["link"])
@@ -145,7 +151,9 @@ def main():
             if multi:
                 tracks, visible, weight, tstats = collect_video_tracks_multi(
                     robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
-                    fill=args.fill, sweeps=sweeps, zoom_last=args.zoom_last, zoom_fallback=not args.no_zoom_fallback)
+                    fill=args.fill, sweeps=sweeps, zoom_last=args.zoom_last, zoom_fallback=not args.no_zoom_fallback,
+                    keep_session=bool(args.iterate))
+                session = tstats.pop("session", None)
             else:
                 tracks, visible, weight, tstats = collect_video_tracks(
                     robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
@@ -163,9 +171,56 @@ def main():
     print(f"[2/5] structure: {len(st.link_signature)} links, parent channel per channel {st.channel_parent.tolist()}")
 
     if multi:  # intrinsics come from calibration; the relative pose too unless --rig estimate
-        model = identify_multiview(tracks, cmds, sweeps, st, rig_from(cams), rng,
-                                   visible=weight if args.weighted else visible, estimate_rig=args.rig == "estimate",
-                                   loss=args.loss, f_scale=args.f_scale)
+        n_fit = len(cmds)
+        if args.iterate:
+            n_fit = len(cmds) - int(round(args.holdout_frac * args.random_cmds))  # held-out commands are the last ones
+
+        def fit(tr, vis, w):
+            return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, st, rig_from(cams), rng,
+                                      visible=(w if args.weighted else vis)[:, :n_fit],
+                                      estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale)
+
+        model = fit(tracks, visible, weight)
+        if args.iterate:
+            if session is None:
+                raise SystemExit("--iterate needs --cameras 2 --tracker tapir")
+            from selfmodel.perception.pipeline import retrack_with_model
+
+            def held_err(m, tr, vis):
+                """Median pixel error on the held-out commands: measurable on a real robot."""
+                e = []
+                for c in range(len(cams)):
+                    pred = m.predict_pixels(cmds[n_fit:], cam=c)
+                    ok = vis[c, n_fit:] & np.isfinite(m.X0[:, 0])[None] & (m.point_link > 0)[None]
+                    e.append(np.linalg.norm(pred - tr[c, n_fit:], axis=-1)[ok])
+                return float(np.median(np.concatenate(e)))
+
+            def report(r, m, h, ts):
+                g = geometry_errors(m, robot.ground_truth(), st)
+                print(f"  round {r}: held-out error {h:.2f} px | sim only: tracking error {ts['err_median_px']:.2f} px, "
+                      f"axis errors {[round(j['axis_err_deg'], 2) for j in g['joints']]} deg")
+                return dict(round=r, heldout_px=h, track_err_px=ts["err_median_px"],
+                            axis_err_deg=[j["axis_err_deg"] for j in g["joints"]],
+                            pos_err_pct=[j["axis_pos_err_pct"] for j in g["joints"]])
+
+            best = held_err(model, tracks, visible)
+            rounds = [report(0, model, best, tstats)]
+            for r in range(1, args.iterate + 1):
+                t_r = time.time()
+                tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds)
+                m2 = fit(tr2, vis2, w2)
+                h = held_err(m2, tr2, vis2)
+                rounds.append(report(r, m2, h, ts2))
+                rounds[-1]["seconds"] = time.time() - t_r
+                if h < 0.97 * best:
+                    best, model, tracks, visible, weight, tstats = h, m2, tr2, vis2, w2, dict(tstats, **ts2)
+                    rounds[-1]["kept"] = True
+                else:
+                    print(f"  round {r} did not lower the held-out error by 3%: stop, keep round {r - 1}")
+                    break
+            tstats["rounds"] = rounds
+            for trk in session["trks"]:
+                trk.release()
     else:
         model = identify(tracks, cmds, sweeps, st, (cam["width"], cam["height"]), rng,
                          visible=weight if args.weighted else visible,

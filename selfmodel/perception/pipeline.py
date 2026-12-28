@@ -238,7 +238,8 @@ def pick_points_multi(robot, max_points: int = 150, fill: bool = False):
 def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapir", checkpoint: str | None = None,
                                max_points: int = 150, fps: int = 20, move_s: float = 0.8, hold_s: float = 0.5,
                                average_s: float = 0.3, size: int = 256, chunk: int | None = None, fill: bool = False,
-                               sweeps: dict | None = None, zoom_last: int = 0, zoom_fallback: bool = True):
+                               sweeps: dict | None = None, zoom_last: int = 0, zoom_fallback: bool = True,
+                               keep_session: bool = False):
     """Every camera of the robot films the same run. Returns tracks [C, T, P, 2], visible [C, T, P],
     weight [C, T, P] and stats.
 
@@ -250,7 +251,10 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
     zoom_last (TAPIR only, needs sweeps): as in collect_video_tracks, in every camera. The most distal
     link is found from both cameras' tracks; each camera adds up to zoom_last points on it (tracked in
     that camera only) and tracks the link again with a crop that follows it. zoom_fallback keeps the
-    first pass where the zoomed pass is unsure."""
+    first pass where the zoomed pass is unsure.
+
+    keep_session (TAPIR only): keep the video frames in memory and put what retrack_with_model needs
+    in stats["session"] (remove it before saving the stats)."""
     C = len(robot.cams)
     rgb0, local, link, query, maps = pick_points_multi(robot, max_points, fill)
     P = len(local)
@@ -292,7 +296,7 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
     raw = []  # per camera: global point index of each tracker column, and its (frame -> (tracks, conf)) output
     for c in range(C):
         if tracker == "tapir":
-            idx, tr, conf = trks[c].finish(release=not zoom_last)
+            idx, tr, conf = trks[c].finish(release=not (zoom_last or keep_session))
             outs[c] = {f: (tr[j], conf[j]) for j, f in enumerate(idx)}
         raw.append([np.flatnonzero(query[c][1]), outs[c]])
 
@@ -336,16 +340,30 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
                 cols = np.concatenate([cols, P + np.arange(len(extra))])
                 P += len(extra)
                 local, link = np.concatenate([local, e_local]), np.concatenate([link, e_link])
-                query[c] = (np.concatenate([query[c][0], np.zeros((len(extra), 2), np.float32)]), None)
+                for c2 in range(C):  # keep every camera's pixel list indexed by global point
+                    add = extra if c2 == c else np.zeros((len(extra), 2), np.float32)
+                    query[c2] = (np.concatenate([query[c2][0], add]), None)
             raw[c] = [cols, {f: (tr[j], conf[j]) for j, f in enumerate(idx)}]
             n_zoom += len(d) + len(extra)
-        for c in range(C):
-            trks[c].release()
+        if not keep_session:
+            for c in range(C):
+                trks[c].release()
         robot.set_points(local, link)
         tracks, visible, weight = assemble(P)
     stats = dict(points=P, zoomed_points=n_zoom, frames=int(got[-1]) + 1, cameras=C)
-    errs = []
-    for c in range(C):
+    stats.update(_track_stats(robot, raw, tracks, visible, oracle, settled, local, link))
+    if keep_session:
+        stats["session"] = dict(trks=trks, raw0=[[cols, dict(out)] for cols, out in raw], settled=settled,
+                                window=window, oracle=oracle, local=local, link=link,
+                                qpx=[query[c][0][raw[c][0]] for c in range(C)], fps=fps, move_s=move_s,
+                                hold_s=hold_s)
+    return tracks, visible, weight, stats
+
+
+def _track_stats(robot, raw, tracks, visible, oracle, settled, local, link):
+    """Tracking error against the simulator's true point positions (scoring only)."""
+    stats, errs = {}, []
+    for c in range(len(raw)):
         def proj(pos):
             xpos, xmat = pos
             R = xmat.reshape(-1, 3, 3)[link]
@@ -356,9 +374,65 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
         errs.append(e)
         stats[f"cam{c}_points"] = int(len(raw[c][0]))
         stats[f"cam{c}_err_median_px"] = float(np.median(e))
-    both = visible.all(0)[0]
     e = np.concatenate(errs)
-    stats.update(visible_frac=float(visible.sum() / max(1, sum(len(r[0]) for r in raw) * T)),
-                 seen_by_all_cams=int(both.sum()),
+    stats.update(visible_frac=float(visible.sum() / max(1, sum(len(r[0]) for r in raw) * len(settled))),
+                 seen_by_all_cams=int(visible.all(0)[0].sum()),
                  err_median_px=float(np.median(e)), err_p90_px=float(np.percentile(e, 90)))
+    return stats
+
+
+def frame_commands(commands: np.ndarray, frames, fps: int, move_s: float, hold_s: float) -> np.ndarray:
+    """The command being executed at each video frame (the same min-jerk path run_video follows)."""
+    from ..sim.video import min_jerk
+
+    n_move = int(round(move_s * fps))
+    per_cmd = n_move + int(round(hold_s * fps))
+    out = []
+    for f in frames:
+        if f == 0:
+            out.append(commands[0])
+            continue
+        k, i = (f - 1) // per_cmd + 1, (f - 1) % per_cmd
+        a = min_jerk(min(1.0, (i + 1) / n_move))
+        out.append(commands[k - 1] + a * (commands[k] - commands[k - 1]))
+    return np.array(out)
+
+
+def retrack_with_model(robot, session: dict, model, commands: np.ndarray, fallback: bool = True, min_points: int = 3):
+    """One round of model-guided tracking. The fitted model predicts where every point is in every
+    kept frame of every camera; each link is then tracked again by TAPIR with a crop that follows that
+    prediction (TapirTracker.track_zoomed), so the link fills TAPIR's input. Positions still come from
+    the images: the model only chooses where to look. Starts from the first pass each round (no drift
+    from round to round); with fallback, the first pass is kept where the zoomed pass is unsure.
+    Returns tracks, visible, weight, stats like collect_video_tracks_multi."""
+    S = session
+    C = len(S["trks"])
+    raw = []
+    for c in range(C):
+        cols, out = S["raw0"][c]
+        idx = sorted(out)
+        tr = np.array([out[f][0] for f in idx])
+        conf = np.array([out[f][1] for f in idx])
+        U = frame_commands(commands, idx, S["fps"], S["move_s"], S["hold_s"])
+        pred = model.predict_pixels(U, cam=c)[:, cols]
+        links = model.point_link[cols]
+        ok = (links > 0) & np.isfinite(model.X0[cols, 0])
+        for L in np.unique(links[ok]):
+            d = np.flatnonzero(ok & (links == L))
+            if len(d) < min_points:
+                continue
+            z_tr, z_cf = S["trks"][c].track_zoomed(S["qpx"][c][d], pred[:, d], np.ones((len(idx), len(d))))
+            sure = (z_cf > 0.5) | (not fallback)
+            tr[:, d] = np.where(sure[..., None], z_tr, tr[:, d])
+            conf[:, d] = np.where(sure, z_cf, conf[:, d])
+        raw.append([cols, {f: (tr[j], conf[j]) for j, f in enumerate(idx)}])
+    P = len(S["local"])
+    T = len(S["settled"])
+    tracks = np.zeros((C, T, P, 2))
+    visible = np.zeros((C, T, P), bool)
+    weight = np.zeros((C, T, P))
+    for c, (cols, out) in enumerate(raw):
+        t_c, v_c, w_c = _settle(out, S["settled"], S["window"])
+        tracks[c][:, cols], visible[c][:, cols], weight[c][:, cols] = t_c, v_c, w_c
+    stats = _track_stats(robot, raw, tracks, visible, S["oracle"], S["settled"], S["local"], S["link"])
     return tracks, visible, weight, stats

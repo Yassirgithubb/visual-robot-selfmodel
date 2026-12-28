@@ -110,6 +110,9 @@ def main():
                     help="with --iterate: same for an axis position, in %% of the arm's size")
     ap.add_argument("--holdout-frac", type=float, default=0.2,
                     help="with --iterate: share of the random commands kept out of the fit to judge each round")
+    ap.add_argument("--realism", choices=["none", "low", "high"], default="none",
+                    help="make the video look like real camera footage: random lighting and shadows, noise, grain, blur, compression")
+    ap.add_argument("--gray", action="store_true", help="with --realism: black and white cameras")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
     ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
     ap.add_argument("--rig", choices=["calibrated", "estimate"], default="calibrated",
@@ -135,6 +138,10 @@ def main():
             cams, cam = robot.cams, robot.cam
     else:
         robot = SimRobot(spec, cams, rng, noise_px=args.noise)
+    if args.realism != "none":
+        from selfmodel.sim.camera_fx import CameraFX
+
+        robot.set_camera_fx(CameraFX(args.realism, seed=args.seed, gray=args.gray, n_cams=len(robot.cams)))
     n = spec.n_joints
     run_name = f"{args.robot}_seed{args.seed}" if args.robot else f"seed{args.seed}"
     out = Path(args.out) / run_name
@@ -157,7 +164,8 @@ def main():
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
-                 f"{f'_cube{args.cube}' if args.cube else ''}")
+                 f"{f'_cube{args.cube}' if args.cube else ''}"
+                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None

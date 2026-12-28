@@ -173,7 +173,15 @@ class SimRobot:
         if self._renderer is None:
             self._renderer = mujoco.Renderer(self.model, self.cam["height"], self.cam["width"])
         self._renderer.update_scene(self.data, camera=self.cam_names[cam])
-        return self._renderer.render()
+        img = self._renderer.render()
+        fx = getattr(self, "fx", None)
+        return fx(img, cam) if fx is not None else img
+
+    def set_camera_fx(self, fx):
+        """Pass frames through a camera model (selfmodel.sim.camera_fx.CameraFX) and relight the scene."""
+        self.fx = fx
+        fx.light_scene(self.model)
+        self._renderer = None
 
     # ----- ground truth (for scoring only) -----------------------------------------
     def ground_truth(self) -> dict:

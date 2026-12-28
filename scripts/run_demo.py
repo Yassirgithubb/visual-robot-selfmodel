@@ -159,7 +159,7 @@ def main():
     print(f"[1/5] excitation: {len(cmds)} commands, {tracks.shape[-2]} tracked points ({args.tracker}), "
           f"{len(cams)} camera(s)")
 
-    st = discover(tracks, sweeps, home, visible=visible, commands=cmds)
+    st = discover(tracks, sweeps, home, visible=visible, commands=cmds, serial=True)  # one joint per command channel
     print(f"[2/5] structure: {len(st.link_signature)} links, parent channel per channel {st.channel_parent.tolist()}")
 
     if multi:  # intrinsics come from calibration; the relative pose too unless --rig estimate

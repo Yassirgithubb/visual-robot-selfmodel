@@ -166,7 +166,7 @@ def collect_video_tracks(robot, commands: np.ndarray, tracker: str = "lk", check
     tracks, visible, weight = _settle(out, settled, window)
     n_zoom = 0
     if tracker == "tapir" and zoom_last:
-        st = discover(tracks, sweeps, 0, visible=visible)
+        st = discover(tracks, sweeps, 0, visible=visible, commands=commands, serial=True)
         leaf = max(range(len(st.chains)), key=lambda li: (len(st.chains[li]), -li))
         d = np.flatnonzero(st.point_link == leaf)
         if len(d) >= 3:
@@ -308,7 +308,7 @@ def collect_video_tracks_multi(robot, commands: np.ndarray, tracker: str = "tapi
     tracks, visible, weight = assemble(P)
     n_zoom = 0
     if tracker == "tapir" and zoom_last:
-        st = discover(tracks, sweeps, 0, visible=visible)
+        st = discover(tracks, sweeps, 0, visible=visible, commands=commands, serial=True)
         leaf = max(range(len(st.chains)), key=lambda li: (len(st.chains[li]), -li))
         robot.reset()
         for c in range(C):

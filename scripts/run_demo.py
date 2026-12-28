@@ -51,6 +51,20 @@ def overlay(robot, model, u, path):
     img.save(path)
 
 
+def model_change(a, b):
+    """Largest change of any joint between two fitted models: axis direction (deg) and, for revolute
+    joints, axis position (% of the arm's size, from the tracked points). Needs no ground truth."""
+    pts = a.X0[np.isfinite(a.X0[:, 0])]
+    size = float(np.max(np.linalg.norm(pts - pts.mean(0), axis=1))) if len(pts) else 1.0
+    da, dp = 0.0, 0.0
+    for k in range(len(a.types)):
+        da = max(da, float(np.degrees(np.arccos(np.clip(abs(a.w[k] @ b.w[k]), -1, 1)))))
+        if a.types[k] == "hinge" and b.types[k] == "hinge":
+            v = b.p[k] - a.p[k]
+            dp = max(dp, 100 * float(np.linalg.norm(v - (v @ a.w[k]) * a.w[k])) / size)
+    return da, dp
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=0)
@@ -90,6 +104,10 @@ def main():
     ap.add_argument("--iterate", type=int, default=0, metavar="N",
                     help="two cameras + TAPIR: up to N rounds of re-tracking every link with a crop that follows the "
                          "fitted model, then refitting; stops when the error on held-out commands stops dropping")
+    ap.add_argument("--iter-axis-deg", type=float, default=0.5,
+                    help="with --iterate: a round that moves any joint axis by more than this still counts as progress")
+    ap.add_argument("--iter-pos-pct", type=float, default=0.5,
+                    help="with --iterate: same for an axis position, in %% of the arm's size")
     ap.add_argument("--holdout-frac", type=float, default=0.2,
                     help="with --iterate: share of the random commands kept out of the fit to judge each round")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
@@ -220,11 +238,19 @@ def main():
                 h = held_err(m2, tr2, vis2)
                 rounds.append(report(r, m2, h, ts2))
                 rounds[-1]["seconds"] = time.time() - t_r
-                if h < 0.97 * best:
-                    best, model, tracks, visible, weight, tstats = h, m2, tr2, vis2, w2, dict(tstats, **ts2)
+                da, dp = model_change(model, m2)
+                rounds[-1].update(axis_change_deg=da, pos_change_pct=dp)
+                # Keep a round if it does not make held-out commands worse, and either lowers their error
+                # or still moves the joints measurably (both need no ground truth). Otherwise stop.
+                better = h < 0.97 * best
+                moving = da > args.iter_axis_deg or dp > args.iter_pos_pct
+                if h <= 1.03 * best and (better or moving):
+                    best, model, tracks, visible, weight, tstats = min(h, best), m2, tr2, vis2, w2, dict(tstats, **ts2)
                     rounds[-1]["kept"] = True
+                    print(f"  round {r} kept: held-out {h:.2f} px, joints moved up to {da:.2f} deg / {dp:.2f} % of arm")
                 else:
-                    print(f"  round {r} did not lower the held-out error by 3%: stop, keep round {r - 1}")
+                    print(f"  round {r} not kept (held-out {h:.2f} px, joints moved up to {da:.2f} deg / {dp:.2f} %): "
+                          f"stop, keep round {r - 1}")
                     break
             tstats["rounds"] = rounds
             for trk in session["trks"]:

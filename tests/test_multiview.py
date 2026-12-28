@@ -38,3 +38,20 @@ def test_stereo_fit_is_accurate_and_metric(seed, estimate):
     assert model.metric == (not estimate)
     if not estimate:
         assert geo["scale_err_pct"] < 0.5
+
+
+def test_multi_joint_commands_correct_a_swapped_joint_order():
+    from selfmodel.ident.order import refine_order
+
+    rng = np.random.default_rng(3)
+    spec = random_arm(rng, 4)
+    cam = random_camera(rng, spec)
+    robot = SimRobot(spec, [cam, second_camera(spec, cam)], rng, noise_px=0.5)
+    cmds, sweeps, home = schedule(4, rng, n_random=15)
+    tracks = collect_all(robot, cmds)
+    true = [int(k) for k in np.argsort(spec.perm)]
+    n_sweep = 1 + sum(len(v) for v in sweeps.values())
+    for start in (true, [true[1], true[0]] + true[2:]):
+        st = discover(tracks, sweeps, home, commands=cmds, order=start)
+        draft = identify_multiview(tracks[:, :n_sweep], cmds[:n_sweep], sweeps, st, rig_from(robot.cams), rng, verbose=False)
+        assert refine_order(draft, st, tracks, None, cmds, sweeps, range(n_sweep, len(cmds)), verbose=False) == true

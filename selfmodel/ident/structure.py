@@ -58,7 +58,8 @@ def sweep_motion(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, vis: np
 
 def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float = 3.0,
              visible: np.ndarray | None = None, commands: np.ndarray | None = None,
-             min_points: int = 2, serial: bool = False) -> Structure:
+             min_points: int = 2, serial: bool = False,
+             order: list | None = None) -> Structure:
     """tracks [T, P, 2], or [C, T, P, 2] for C cameras watching the same points.
     visible [T, P] (or [C, T, P]): tracker visibility. A point not seen in some channel's sweep cannot be
     placed and gets link -1 (left out of the fit). commands [T, n]: the commands sent; if left out,
@@ -70,7 +71,8 @@ def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float =
 
     serial: the robot is known to be one chain with a joint per channel (a 6 DOF arm has 6). Every channel
     then gets a place in that chain, even if few or no visible points show its motion: a joint that moves
-    nothing visible must be the last one."""
+    nothing visible must be the last one. order: that chain, base to tip, when it is already known
+    (see ident/order.py); only the points are then placed."""
     if tracks.ndim == 3:
         tracks = tracks[None]
         visible = None if visible is None else visible[None]
@@ -119,12 +121,14 @@ def discover(tracks: np.ndarray, sweeps: dict, home: int = 0, thresh_px: float =
         up = [j for j in anc[k] if len(anc[j]) < len(anc[k])]
         if up:
             channel_parent[k] = max(up, key=lambda j: (len(anc[j]), -count[j]))
-    if serial:
+    if serial or order is not None:
         def first(j, k):
             return (only[j, k], count[j], -j) > (only[k, j], count[k], -k)
 
         wins = {j: sum(first(j, k) for k in range(n) if k != j) for j in range(n)}
-        order = sorted(range(n), key=lambda j: (j not in active, -wins[j], -count[j]))
+        if order is None:
+            order = sorted(range(n), key=lambda j: (j not in active, -wins[j], -count[j]))
+        order = [int(k) for k in order]
         channel_parent[order] = [-1] + order[:-1]
         anc = {k: order[:i] for i, k in enumerate(order)}
     chains = [[]]

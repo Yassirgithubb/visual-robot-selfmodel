@@ -27,6 +27,7 @@ from selfmodel.ident.excite import collect, collect_all, schedule  # noqa: E402
 from selfmodel.ident.export import dh_parameters, to_urdf  # noqa: E402
 from selfmodel.ident.fit import identify  # noqa: E402
 from selfmodel.ident.fit_multiview import identify_multiview  # noqa: E402
+from selfmodel.ident.order import refine_order  # noqa: E402
 from selfmodel.ident.structure import discover  # noqa: E402
 from selfmodel.sim.record import SimRobot, random_camera, rig_from, second_camera  # noqa: E402
 from selfmodel.sim.robot_gen import random_arm  # noqa: E402
@@ -180,6 +181,13 @@ def main():
                                       visible=(w if args.weighted else vis)[:, :n_fit],
                                       estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale)
 
+        n_sweep = 1 + sum(len(v) for v in sweeps.values())  # home and sweeps come first in the schedule
+        if n > 1 and n_fit > n_sweep:  # the multi-joint commands check the joint order
+            draft = identify_multiview(tracks[:, :n_sweep], cmds[:n_sweep], sweeps, st, rig_from(cams), rng,
+                                       visible=None if visible is None else visible[:, :n_sweep],
+                                       estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale, verbose=False)
+            order = refine_order(draft, st, tracks, visible, cmds, sweeps, range(n_sweep, n_fit))
+            st = discover(tracks, sweeps, home, visible=visible, commands=cmds, order=order)
         model = fit(tracks, visible, weight)
         if args.iterate:
             if session is None:

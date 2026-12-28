@@ -98,3 +98,18 @@ def test_joint_order_when_a_roll_joint_barely_moves_the_wrist():
     st = discover(tracks, sweeps, home, commands=cmds)
     assert st.channel_parent.tolist() == [-1, 0]
     assert (st.point_link == link).mean() > 0.95
+
+
+def test_serial_chain_places_a_joint_that_moves_nothing_visible():
+    """A bare flange: the last joint's link has no visible points, but a serial arm still has to end with it."""
+    rng = np.random.default_rng(1)
+    cmds, sweeps, home = schedule(3, rng, n_random=0)
+    link = np.repeat([0, 1, 2], 20)
+    slope = np.zeros((3, 60, 2))
+    slope[2, link >= 1, 0] = rng.uniform(5, 20, 40)  # channel 2 drives joint 1
+    slope[0, link == 2, 1] = rng.uniform(5, 20, 20)  # channel 0 drives joint 2, channel 1 the unseen joint 3
+    tracks = rng.uniform(100, 300, (60, 2)) + np.einsum("tk,kpc->tpc", cmds, slope)
+    tracks = tracks + rng.normal(scale=0.5, size=tracks.shape)
+    st = discover(tracks, sweeps, home, commands=cmds, serial=True)
+    assert st.channel_parent.tolist() == [2, 0, -1]
+    assert st.inactive == [1]

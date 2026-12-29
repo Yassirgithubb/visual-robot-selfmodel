@@ -116,6 +116,11 @@ def main():
                     help="denoise every frame before tracking (non-local means, strength H; about 5-10 for --realism high)")
     ap.add_argument("--moving-only", action="store_true",
                     help="track on frames where only moving pixels are kept (background learned from the video)")
+    ap.add_argument("--allow-impossible", action="store_true",
+                    help="keep commands that put the arm through the floor or through itself (old behaviour)")
+    ap.add_argument("--edges", action="store_true",
+                    help="track on edge images of what moves: the moving region's outline and the edges inside it")
+    ap.add_argument("--edge-mix", type=float, default=0.0, help="with --edges: 0 = edges only; e.g. 1 = the usual frame with the moving edges drawn over it")
     ap.add_argument("--fovy", type=float, default=45.0, help="camera field of view, deg; smaller = the arm fills more of the image")
     ap.add_argument("--move-s", type=float, default=0.8, help="seconds per move in the video; larger = slower moves")
     ap.add_argument("--gray", action="store_true", help="with --realism: black and white cameras")
@@ -159,12 +164,22 @@ def main():
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
+    if not args.allow_impossible:  # no poses through the floor or through the arm itself
+        from selfmodel.sim.feasible import make_feasible
+        cmds, feas = make_feasible(robot, cmds, np.random.default_rng(args.seed + 1000), 1 + sum(len(v) for v in sweeps.values()))
+        print(f"      impossible poses replaced: {feas}", flush=True)
     if args.moving_only:
         from selfmodel.sim.camera_fx import MotionMask
 
         mm = MotionMask()
         mm.learn(robot, cmds)
         robot.motion_mask = mm
+    if args.edges:
+        from selfmodel.sim.camera_fx import MotionEdges
+        me = MotionEdges(mix=args.edge_mix)
+        me.learn(robot, cmds)
+        robot.motion_mask = me
+        robot.edge_points = args.edge_mix == 0
     tstats, visible, weight = {}, None, None
     if args.tracker == "oracle":
         if args.seen_points:
@@ -181,7 +196,7 @@ def main():
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
                  f"{f'_cube{args.cube}' if args.cube else ''}"
-                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
+                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_edges{args.edge_mix:g}' if args.edges else ''}{'' if args.allow_impossible else '_feas'}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None

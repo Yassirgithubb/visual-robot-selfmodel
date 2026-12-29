@@ -248,7 +248,7 @@ def main():
 
         def fit(tr, vis, w, init=None):
             return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, st, rig_from(cams), rng,
-                                      visible=(w if args.weighted else vis)[:, :n_fit],
+                                      visible=(w if args.weighted or init is not None else vis)[:, :n_fit],
                                       estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale, init=init)
 
         n_sweep = 1 + sum(len(v) for v in sweeps.values())  # home and sweeps come first in the schedule
@@ -288,6 +288,9 @@ def main():
                 tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds, stabilize=args.stabilize)
                 m2 = fit(tr2, vis2, w2, model if args.stabilize and args.rig == "calibrated" else None)
                 h = held_err(m2, tr2, vis2)
+                if args.stabilize:  # both models on the same new, exact views: a round can't win by seeing fewer points
+                    sharp = w2 > 0.5
+                    best, h = held_err(model, tr2, sharp), held_err(m2, tr2, sharp)
                 rounds.append(report(r, m2, h, ts2))
                 np.savez(out / f"tracks_round{r}.npz", tracks=tr2, visible=vis2, weight=w2, commands=cmds)
                 rounds[-1]["seconds"] = time.time() - t_r

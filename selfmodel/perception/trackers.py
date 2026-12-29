@@ -155,7 +155,7 @@ class TapirTracker:
         return tracks, conf
 
     def track_stabilized(self, points: np.ndarray, guide: np.ndarray, use: np.ndarray | None = None,
-                         chunk: int = 12, pad: int = 16, min_side: int = 64):
+                         chunk: int = 12, pad: int = 16, max_zoom: float = 4.0, wider: float = 1.0):
         """Track points of one link in a small picture that moves, turns and scales with the link.
 
         use: which stored frames to track (positions in self.frames, first frame first); None = all.
@@ -163,11 +163,13 @@ class TapirTracker:
         shift + turn + scale from the first frame to the guide is taken out before TAPIR sees it, and put back
         afterwards. TAPIR reports a few percent less motion than there is, for all points of a link alike; here
         it only sees what the model got wrong, so that error becomes a few percent of a small number.
+        The picture is blown up max_zoom times at most (more only blurs it, and TAPIR gets unsure) and shows
+        wider times the link's own size: a wider view is less exact but TAPIR is sure of more points.
         Returns (tracks [F, P, 2], confidence [F, P])."""
         stored = self.frames if use is None else [self.frames[i] for i in use]
         P, F = len(points), len(stored)
         lo, hi = points.min(0) - pad, points.max(0) + pad
-        side = float(max(*(hi - lo), min_side))
+        side = wider * float(max(*(hi - lo), self.size / max_zoom))
         corner, scale = (lo + hi - side) / 2, self.size / side
         c0 = points.mean(0)
         z0 = (points - c0) @ [1, 1j]

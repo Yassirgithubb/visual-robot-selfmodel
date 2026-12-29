@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--realism", choices=["none", "low", "high"], default="high")
     ap.add_argument("--denoise", type=float, default=0.0)
     ap.add_argument("--moving-only", action="store_true")
+    ap.add_argument("--edges", action="store_true", help="track on edge images of what moves")
+    ap.add_argument("--edge-mix", type=float, default=0.0)
     ap.add_argument("--size", type=int, default=512)
     ap.add_argument("--max-points", type=int, default=150)
     ap.add_argument("--commands", type=int, default=0, help="how many commands to film; 0 = all sweeps (one joint at a time)")
@@ -60,6 +62,12 @@ def main():
     if args.moving_only:
         from selfmodel.sim.camera_fx import MotionMask
         mm = MotionMask(); mm.learn(robot, cmds); robot.motion_mask = mm
+    if args.edges:
+        from selfmodel.sim.camera_fx import MotionEdges
+        me = MotionEdges(mix=args.edge_mix)
+        me.learn(robot, cmds)
+        robot.motion_mask = me
+        robot.edge_points = args.edge_mix == 0
     n_cmd = args.commands or 1 + 7 * spec.n_joints  # home, then the one-joint-at-a-time sweeps
     cmds = cmds[:n_cmd]
 
@@ -89,6 +97,12 @@ def main():
         vis = conf > 0.5
         print(f"camera {c + 1}: arm spans about {np.ptp(true.reshape(-1, 2), 0).round()} px; {len(ids)} points, median error {np.median(err[vis]):.2f} px, "
               f"90% {np.percentile(err[vis], 90):.2f} px, visible {vis.mean():.0%}", flush=True)
+        for L in np.unique(link[ids]):
+            k = link[ids] == L
+            e_l = err[:, k][vis[:, k]]
+            if len(e_l):
+                print(f"   link {L}: {k.sum()} points, median {np.median(e_l):.2f} px, 90% {np.percentile(e_l, 90):.2f} px, "
+                      f"over 5 px {np.mean(e_l > 5):.1%}", flush=True)
         # crop around the arm and enlarge, so pixel errors are visible
         allp = true.reshape(-1, 2)
         x0, y0 = np.maximum(allp.min(0) - 40, 0).astype(int)

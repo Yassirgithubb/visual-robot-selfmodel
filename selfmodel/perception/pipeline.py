@@ -74,6 +74,9 @@ def select_points(robot, rgb: np.ndarray, max_points: int = 150, min_distance: i
     Returns (pixels [P,2], body-local points [P,3], link [P])."""
     mask, body, depth = _maps(robot, cam)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    if getattr(robot, "edge_points", False):  # edge frames: pick points only on (or next to) an edge
+        on_edge = cv2.dilate((gray > 60).astype(np.uint8), np.ones((3, 3), np.uint8))
+        mask = (mask * on_edge).astype(mask.dtype)
     pts = cv2.goodFeaturesToTrack(gray, max_points, 0.001, min_distance, mask=mask, blockSize=5)
     px = pts.reshape(-1, 2)
     if fill:

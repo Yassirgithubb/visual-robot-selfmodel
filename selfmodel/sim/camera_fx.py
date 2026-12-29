@@ -129,3 +129,49 @@ class MotionMask:
         soft = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 2.0)[..., None]
         fill = np.float32(bg.mean())
         return (rgb * soft + fill * (1 - soft)).astype(np.uint8)
+
+
+class MotionEdges(MotionMask):
+    """Track edges of what moves: the moving region is found as in MotionMask, then only its
+    outline (the silhouette against the learned background) and the strong edges inside it
+    (link boundaries, joints, texture) are kept, drawn white on black. Edges come from a
+    smoothed frame, so sensor grain does not make edges of its own. mix > 0 keeps that share
+    of the usual (full) frame under the edges, so the tracker sees both the image and the
+    edges; with mix = 0 points are picked on the edges only (select_points sees robot.edge_points).
+    no_shadow drops moving pixels that only got darker without changing colour (the arm's shadow)."""
+
+    def __init__(self, thresh: float = 25.0, canny=(40, 100), smooth: float = 1.5, width: int = 1,
+                 mix: float = 0.0, no_shadow: bool = True):
+        super().__init__(thresh=thresh, grow_px=3)
+        self.canny, self.smooth, self.width, self.mix, self.no_shadow = canny, smooth, width, mix, no_shadow
+
+    def moving(self, rgb: np.ndarray, cam: int) -> np.ndarray:
+        bg = self.bg[cam]
+        diff = cv2.GaussianBlur(np.abs(rgb.astype(np.int16) - bg).max(-1).astype(np.float32), (0, 0), 1.5)
+        m = diff > self.thresh
+        if self.no_shadow:  # a shadow only darkens the background: every channel scaled by about the same factor < 1
+            f = cv2.GaussianBlur(rgb, (0, 0), 1.5).astype(np.float32) + 4.0
+            b = cv2.GaussianBlur(bg.astype(np.float32), (0, 0), 1.5) + 4.0
+            r = f / b
+            rm = r.mean(-1)
+            m &= ~((rm < 0.92) & (rm > 0.15) & ((r.max(-1) - r.min(-1)) < 0.12 * np.maximum(rm, 0.3) + 0.05))
+        m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        return cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+    def __call__(self, rgb: np.ndarray, cam: int = 0) -> np.ndarray:
+        if self.bg.get(cam) is None:
+            return rgb
+        m = self.moving(rgb, cam)
+        sm = cv2.GaussianBlur(rgb, (0, 0), self.smooth)
+        inner = cv2.Canny(cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY), *self.canny)
+        near = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * self.grow + 1,) * 2))
+        outline = cv2.morphologyEx(m, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        e = ((inner > 0) & (near > 0)) | (outline > 0)
+        e = e.astype(np.uint8) * 255
+        if self.width > 1:
+            e = cv2.dilate(e, np.ones((self.width, self.width), np.uint8))
+        e = cv2.GaussianBlur(e, (0, 0), 0.8).astype(np.float32)[..., None]
+        if self.mix > 0:  # the usual frame, with the moving edges drawn over it
+            a = e / 255.0
+            return np.clip(rgb * self.mix * (1 - a) + 255.0 * a, 0, 255).astype(np.uint8)
+        return np.repeat(e, 3, -1).astype(np.uint8)

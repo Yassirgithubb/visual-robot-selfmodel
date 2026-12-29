@@ -118,8 +118,6 @@ def main():
                     help="track on frames where only moving pixels are kept (background learned from the video)")
     ap.add_argument("--fovy", type=float, default=45.0, help="camera field of view, deg; smaller = the arm fills more of the image")
     ap.add_argument("--move-s", type=float, default=0.8, help="seconds per move in the video; larger = slower moves")
-    ap.add_argument("--allow-underground", action="store_true",
-                    help="keep commands that put the arm below the floor (old behaviour)")
     ap.add_argument("--gray", action="store_true", help="with --realism: black and white cameras")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
     ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
@@ -161,11 +159,6 @@ def main():
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
-    if not args.allow_underground:
-        from selfmodel.ident.excite import drop_impossible
-
-        cmds, sweeps, n_drop, n_redraw = drop_impossible(robot, cmds, sweeps, seed=args.seed)
-        print(f"impossible commands (arm below the floor): {n_drop} sweep steps dropped, {n_redraw} random commands redrawn")
     if args.moving_only:
         from selfmodel.sim.camera_fx import MotionMask
 
@@ -188,7 +181,7 @@ def main():
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
                  f"{f'_cube{args.cube}' if args.cube else ''}"
-                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}{'' if args.allow_underground else '_floor'}")
+                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None

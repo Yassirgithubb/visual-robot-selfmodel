@@ -85,3 +85,11 @@ class CameraFX:
         if cam == len(self.cam) - 1:
             self.t += 1
         return img
+
+
+def denoiser(strength: float = 5.0):
+    """Clean a frame before tracking: non-local means on the colour image (OpenCV). This is
+    the tracker's preprocessing, the part that would run on a real camera too."""
+    def run(rgb: np.ndarray) -> np.ndarray:
+        return cv2.fastNlMeansDenoisingColored(np.ascontiguousarray(rgb), None, strength, strength, 5, 15)
+    return run

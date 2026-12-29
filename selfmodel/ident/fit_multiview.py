@@ -178,6 +178,7 @@ class MVProblem:
     point_link: np.ndarray  # [P] index into chains
     rig: list  # per camera: K, R, t (camera 0 has R = I, t = 0)
     estimate_rig: bool = False
+    unit_gain: bool = False  # commands are joint angles in radians: hold every gain at 1
 
 
 def _unpack(pb: MVProblem, xj: torch.Tensor):
@@ -225,7 +226,8 @@ def _residual(pb, S, xj, X0):
         K = S["K"][c]
         uv = torch.stack([K[0, 0] * Xc[..., 0] / Xc[..., 2] + K[0, 2], K[1, 1] * Xc[..., 1] / Xc[..., 2] + K[1, 2]], -1)
         out.append(((uv - S["obs"][c]) * S["sw"][c][..., None]).reshape(-1))
-    prior = torch.cat([1e-3 * J[:, 3:6].reshape(-1), 1e-2 * (torch.linalg.norm(J[:, 0:3], dim=1) - 1)])
+    prior = torch.cat([1e-3 * J[:, 3:6].reshape(-1), 1e-2 * (torch.linalg.norm(J[:, 0:3], dim=1) - 1)]
+                      + ([1e3 * J[:, 6]] if pb.unit_gain else []))
     return torch.cat(out + [prior])
 
 

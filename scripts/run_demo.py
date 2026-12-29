@@ -51,6 +51,20 @@ def overlay(robot, model, u, path):
     img.save(path)
 
 
+def model_change(a, b):
+    """Largest change of any joint between two fitted models: axis direction (deg) and, for revolute
+    joints, axis position (% of the arm's size, from the tracked points). Needs no ground truth."""
+    pts = a.X0[np.isfinite(a.X0[:, 0])]
+    size = float(np.max(np.linalg.norm(pts - pts.mean(0), axis=1))) if len(pts) else 1.0
+    da, dp = 0.0, 0.0
+    for k in range(len(a.types)):
+        da = max(da, float(np.degrees(np.arccos(np.clip(abs(a.w[k] @ b.w[k]), -1, 1)))))
+        if a.types[k] == "hinge" and b.types[k] == "hinge":
+            v = b.p[k] - a.p[k]
+            dp = max(dp, 100 * float(np.linalg.norm(v - (v @ a.w[k]) * a.w[k])) / size)
+    return da, dp
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=0)
@@ -90,8 +104,21 @@ def main():
     ap.add_argument("--iterate", type=int, default=0, metavar="N",
                     help="two cameras + TAPIR: up to N rounds of re-tracking every link with a crop that follows the "
                          "fitted model, then refitting; stops when the error on held-out commands stops dropping")
+    ap.add_argument("--iter-axis-deg", type=float, default=0.5,
+                    help="with --iterate: a round that moves any joint axis by more than this still counts as progress")
+    ap.add_argument("--iter-pos-pct", type=float, default=0.5,
+                    help="with --iterate: same for an axis position, in %% of the arm's size")
     ap.add_argument("--holdout-frac", type=float, default=0.2,
                     help="with --iterate: share of the random commands kept out of the fit to judge each round")
+    ap.add_argument("--realism", choices=["none", "low", "high"], default="none",
+                    help="make the video look like real camera footage: random lighting and shadows, noise, grain, blur, compression")
+    ap.add_argument("--denoise", type=float, default=0.0, metavar="H",
+                    help="denoise every frame before tracking (non-local means, strength H; about 5-10 for --realism high)")
+    ap.add_argument("--moving-only", action="store_true",
+                    help="track on frames where only moving pixels are kept (background learned from the video)")
+    ap.add_argument("--fovy", type=float, default=45.0, help="camera field of view, deg; smaller = the arm fills more of the image")
+    ap.add_argument("--move-s", type=float, default=0.8, help="seconds per move in the video; larger = slower moves")
+    ap.add_argument("--gray", action="store_true", help="with --realism: black and white cameras")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
     ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
     ap.add_argument("--rig", choices=["calibrated", "estimate"], default="calibrated",
@@ -108,7 +135,7 @@ def main():
         spec = make_spec(args.robot, arm, robot_def.home, rng)
     else:
         spec = random_arm(rng, args.joints, p_slide=args.slide_prob)
-    cam = random_camera(rng, spec)
+    cam = random_camera(rng, spec, fovy=args.fovy)
     cams = [cam] + ([second_camera(spec, cam, args.cam_angle)] if multi else [])
     if args.robot:
         robot = UrdfRobot(arm, spec, cams, rng, noise_px=args.noise, textured=args.speckle)
@@ -117,6 +144,14 @@ def main():
             cams, cam = robot.cams, robot.cam
     else:
         robot = SimRobot(spec, cams, rng, noise_px=args.noise)
+    if args.realism != "none":
+        from selfmodel.sim.camera_fx import CameraFX
+
+        robot.set_camera_fx(CameraFX(args.realism, seed=args.seed, gray=args.gray, n_cams=len(robot.cams)))
+    if args.denoise > 0:
+        from selfmodel.sim.camera_fx import denoiser
+
+        robot.denoise = denoiser(args.denoise)
     n = spec.n_joints
     run_name = f"{args.robot}_seed{args.seed}" if args.robot else f"seed{args.seed}"
     out = Path(args.out) / run_name
@@ -124,6 +159,12 @@ def main():
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
+    if args.moving_only:
+        from selfmodel.sim.camera_fx import MotionMask
+
+        mm = MotionMask()
+        mm.learn(robot, cmds)
+        robot.motion_mask = mm
     tstats, visible, weight = {}, None, None
     if args.tracker == "oracle":
         if args.seen_points:
@@ -139,7 +180,8 @@ def main():
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
-                 f"{f'_cube{args.cube}' if args.cube else ''}")
+                 f"{f'_cube{args.cube}' if args.cube else ''}"
+                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None
@@ -151,7 +193,7 @@ def main():
             t_track = time.time()
             if multi:
                 tracks, visible, weight, tstats = collect_video_tracks_multi(
-                    robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
+                    robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk, move_s=args.move_s,
                     fill=args.fill, sweeps=sweeps, zoom_last=args.zoom_last, zoom_fallback=not args.no_zoom_fallback,
                     keep_session=bool(args.iterate))
                 session = tstats.pop("session", None)
@@ -220,11 +262,19 @@ def main():
                 h = held_err(m2, tr2, vis2)
                 rounds.append(report(r, m2, h, ts2))
                 rounds[-1]["seconds"] = time.time() - t_r
-                if h < 0.97 * best:
-                    best, model, tracks, visible, weight, tstats = h, m2, tr2, vis2, w2, dict(tstats, **ts2)
+                da, dp = model_change(model, m2)
+                rounds[-1].update(axis_change_deg=da, pos_change_pct=dp)
+                # Keep a round if it does not make held-out commands worse, and either lowers their error
+                # or still moves the joints measurably (both need no ground truth). Otherwise stop.
+                better = h < 0.97 * best
+                moving = da > args.iter_axis_deg or dp > args.iter_pos_pct
+                if h <= 1.03 * best and (better or moving):
+                    best, model, tracks, visible, weight, tstats = min(h, best), m2, tr2, vis2, w2, dict(tstats, **ts2)
                     rounds[-1]["kept"] = True
+                    print(f"  round {r} kept: held-out {h:.2f} px, joints moved up to {da:.2f} deg / {dp:.2f} % of arm")
                 else:
-                    print(f"  round {r} did not lower the held-out error by 3%: stop, keep round {r - 1}")
+                    print(f"  round {r} not kept (held-out {h:.2f} px, joints moved up to {da:.2f} deg / {dp:.2f} %): "
+                          f"stop, keep round {r - 1}")
                     break
             tstats["rounds"] = rounds
             for trk in session["trks"]:

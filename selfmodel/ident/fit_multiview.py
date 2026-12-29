@@ -321,11 +321,11 @@ def solve(pb: MVProblem, xj0: np.ndarray, X00: np.ndarray, max_iter: int = 100, 
     return xj, X0, r[:m].reshape(C, T, P, 2)
 
 
-def solve_graduated(pb: MVProblem, xj: np.ndarray, X0: np.ndarray, loss: str, f_scale: float, **kw):
+def solve_graduated(pb: MVProblem, xj: np.ndarray, X0: np.ndarray, loss: str, f_scale: float, widest: float = 16.0, **kw):
     """solve() with the robust scale brought down to f_scale in steps. Started far from the answer, a tight
     scale ignores most of the good tracks and can settle on a wrong joint; a wide one is pulled by bad tracks."""
     for f in (16.0, 8.0, 4.0, 2.0, 1.0):
-        if f > 1.5 * f_scale:
+        if 1.5 * f_scale < f <= widest:
             xj, X0, _ = solve(pb, xj, X0, loss=loss, f_scale=f, max_iter=30, tol=1e-4)
     return solve(pb, xj, X0, loss=loss, f_scale=f_scale, **kw)
 
@@ -434,10 +434,12 @@ def _all_chains(st: Structure, n: int) -> list:
 def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, st: Structure, rig: list,
                        rng: np.random.Generator, visible: np.ndarray | None = None, estimate_rig: bool = False,
                        loss: str = "soft_l1", f_scale: float = 2.0, outlier_px: float = 2.0, ransac_px: float = 6.0,
-                       verbose: bool = True) -> KinematicModel:
+                       verbose: bool = True, init: KinematicModel | None = None) -> KinematicModel:
     """tracks [C, T, P, 2] of the same P points in C cameras; visible [C, T, P] (bool or 0-1 weight).
     rig: per camera dict(K, R, t), pose relative to camera 0 (X_c = R X_0 + t). With estimate_rig
-    only the intrinsics are used and the poses are estimated (the scale is then the camera spacing)."""
+    only the intrinsics are used and the poses are estimated (the scale is then the camera spacing).
+    init: an earlier fit of the same points (from less accurate tracks) to start from, instead of starting over.
+    Only for a calibrated rig."""
     C, T, P, _ = tracks.shape
     n = commands.shape[1]
     weight = np.ones((C, T, P)) if visible is None else np.asarray(visible, float)
@@ -452,6 +454,12 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
     X = np.stack([triangulate(tracks[:, t], vis[:, t], rig)[0] for t in range(T)])  # [T, P, 3]
     if verbose:
         print(f"  triangulated {np.isfinite(X[0, moving, 0]).mean():.0%} of moving points at home")
+    if init is not None:
+        types, chains = list(init.types), _all_chains(init, n)
+        xj = np.concatenate([np.concatenate([init.w[k], init.p[k], [np.log(init.g[k])]]) for k in range(n)])
+        return _fit_all(tracks, commands, st, rig, weight, types, chains, xj, init.point_link.copy(),
+                        np.nanmedian(init.X0[init.point_link > 0], axis=0), False, loss, f_scale, outlier_px,
+                        verbose, [np.arange(T)], widest=4.0)
     downstream = {k: np.array([i for i in moving if k in st.chains[st.point_link[i]]], int) for k in range(n)}
     votes, bad_votes = np.zeros(P), np.zeros(P)
     stageA = {}
@@ -509,9 +517,6 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
     xj = np.concatenate(joints + ([np.zeros(NR * (C - 1))] if estimate_rig else []))
 
     # ---- Stage B: bundle adjustment in every camera ----
-    def problem(pts, wgt):
-        return MVProblem(tracks[:, :, pts], wgt, commands, types, chains, point_link[pts], rig, estimate_rig)
-
     wgt = weight[:, :, moving]
     # each joint on its own sweep first: needs no order, and finds joints that stage A could not
     for k in range(n):
@@ -526,13 +531,23 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
         if verbose and k not in stageA:
             print(f"  channel {k}: {kind} found from its own sweep")
 
+    single = np.unique(np.concatenate([[0], *[np.asarray(f, int) for f in sweeps.values()]])).astype(int)
+    return _fit_all(tracks, commands, st, rig, weight, types, _all_chains(st, n), xj, point_link,
+                    np.median(X0, axis=0) if len(X0) else np.array([0.0, 0.0, 1.0]), estimate_rig, loss, f_scale,
+                    outlier_px, verbose, ([single] if len(single) < T else []) + [np.arange(T)])
+
+
+def _fit_all(tracks, commands, st, rig, weight, types, chains, xj, point_link, center, estimate_rig, loss, f_scale,
+             outlier_px, verbose, stages, widest: float = 16.0) -> KinematicModel:
+    """Fit all joints and points together from a start xj, on each set of frames in stages. widest: where the
+    robust scale starts; smaller = stay closer to the start."""
+    C, T, P, _ = tracks.shape
+    n = commands.shape[1]
+
     # Then all joints on the single-joint commands (an error at the base is not carried on through the joints
     # after it), then on all commands. In between, each point goes to the link that explains its tracks best:
     # the structure step can only judge a point by the sweeps in which it was seen.
-    single = np.unique(np.concatenate([[0], *[np.asarray(f, int) for f in sweeps.values()]])).astype(int)
-    chains = _all_chains(st, n)
     wgt_all = weight.copy()
-    center = np.median(X0, axis=0) if len(X0) else np.array([0.0, 0.0, 1.0])
 
     def _rig_of(xj):
         pb = MVProblem(None, None, None, types, chains, None, rig, estimate_rig)
@@ -549,7 +564,7 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
         new[(link < 0) & (low > 4 * f_scale ** 2)] = -1  # fits nowhere
         return new, Xl[np.maximum(new, 0), np.arange(P)]
 
-    for frames in ([single] if len(single) < T else []) + [np.arange(T)]:
+    for frames in stages:
         for it in range(6):
             new, Xp = place(xj, frames, point_link)
             changed = int((new != point_link).sum())
@@ -560,7 +575,7 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
             X0, wgt = Xp[moving], wgt_all[:, :, moving]
             pb = MVProblem(tracks[:, frames][:, :, moving], wgt[:, frames], commands[frames], types, chains,
                            point_link[moving], rig, estimate_rig)
-            xj, X0, r = solve_graduated(pb, xj, X0, loss, f_scale)
+            xj, X0, r = solve_graduated(pb, xj, X0, loss, f_scale, widest)
             if verbose:
                 what = "all commands" if len(frames) == T else "single-joint commands"
                 print(f"  stage B, {what}: rms {rms_of(r, wgt[:, frames]):.2f} px, {len(moving)} points, {changed} moved to another link")
@@ -574,7 +589,7 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
         alive = (wgt > 0).any(1).any(0)
         point_link[moving[~alive]] = -1
         moving, X0, wgt = moving[alive], X0[alive], wgt[:, :, alive]
-        pb = problem(moving, wgt)
+        pb = MVProblem(tracks[:, :, moving], wgt, commands, types, chains, point_link[moving], rig, estimate_rig)
         xj, X0, r = solve(pb, xj, X0, loss=loss, f_scale=f_scale)
         if verbose:
             print(f"  stage B after dropping {int(bad.sum())} bad camera tracks: rms {rms_of(r, wgt):.2f} px, "

@@ -106,6 +106,9 @@ def main():
     ap.add_argument("--iterate", type=int, default=0, metavar="N",
                     help="two cameras + TAPIR: up to N rounds of re-tracking every link with a crop that follows the "
                          "fitted model, then refitting; stops when the error on held-out commands stops dropping")
+    ap.add_argument("--stabilize", action="store_true",
+                    help="with --iterate: re-track each link in a picture that moves and turns with it as the model predicts, "
+                         "so the tracker sees almost no motion")
     ap.add_argument("--iter-axis-deg", type=float, default=0.5,
                     help="with --iterate: a round that moves any joint axis by more than this still counts as progress")
     ap.add_argument("--iter-pos-pct", type=float, default=0.5,
@@ -238,10 +241,10 @@ def main():
         if args.iterate:
             n_fit = len(cmds) - int(round(args.holdout_frac * args.random_cmds))  # held-out commands are the last ones
 
-        def fit(tr, vis, w):
+        def fit(tr, vis, w, init=None):
             return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, st, rig_from(cams), rng,
                                       visible=(w if args.weighted else vis)[:, :n_fit],
-                                      estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale)
+                                      estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale, init=init)
 
         n_sweep = 1 + sum(len(v) for v in sweeps.values())  # home and sweeps come first in the schedule
         if n > 1 and n_fit > n_sweep:  # the multi-joint commands check the joint order
@@ -277,10 +280,11 @@ def main():
             rounds = [report(0, model, best, tstats)]
             for r in range(1, args.iterate + 1):
                 t_r = time.time()
-                tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds)
-                m2 = fit(tr2, vis2, w2)
+                tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds, stabilize=args.stabilize)
+                m2 = fit(tr2, vis2, w2, model if args.stabilize and args.rig == "calibrated" else None)
                 h = held_err(m2, tr2, vis2)
                 rounds.append(report(r, m2, h, ts2))
+                np.savez(out / f"tracks_round{r}.npz", tracks=tr2, visible=vis2, weight=w2, commands=cmds)
                 rounds[-1]["seconds"] = time.time() - t_r
                 da, dp = model_change(model, m2)
                 rounds[-1].update(axis_change_deg=da, pos_change_pct=dp)
@@ -297,6 +301,8 @@ def main():
                           f"stop, keep round {r - 1}")
                     break
             tstats["rounds"] = rounds
+            np.savez(out / "tracks_final.npz", tracks=tracks, visible=visible, weight=weight, commands=cmds,
+                     local=robot.local_pts, link=robot.true_link, n_fit=n_fit)
             for trk in session["trks"]:
                 trk.release()
     else:

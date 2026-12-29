@@ -1,4 +1,4 @@
-# Principles (draft, waiting for approval)
+# Principles (approved 2026-12-29)
 
 In priority order. When two conflict, the higher one wins.
 

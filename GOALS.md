@@ -1,0 +1,54 @@
+# Goals (draft, waiting for approval)
+
+Pass gate used everywhere: every joint axis within 4 deg and every axis position within 2 % of arm length,
+scored against the simulator's true geometry (or the URDF).
+
+## Project goals, in priority order
+
+### 1. Learn a robot's geometry from realistic two-camera video and commands alone
+- **Outcome:** someone with two webcams gets a correct kinematic model (URDF) of their arm.
+- **Metric:** arms passing the gate, 5 random 4-joint arms (seeds 0-4), two cameras, realistic footage.
+- **Baseline (2026-12-29):** good webcam 1/5, cheap webcam in a dim room 0/5. Clean renders 4/5.
+- **Target:** good webcam 4/5, cheap webcam 3/5. Date: to agree.
+- **Guardrail:** clean renders stay at 4/5 or better; the joint tree and joint types stay right on every arm (5/5 today).
+- **Method:** `python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 --iterate 3 --realism low|high` for S = 0..4, on the 3070.
+
+### 2. Work on real robot designs, not only random arms
+- **Outcome:** the method holds on the arms people actually own.
+- **Metric:** of the 11 real URDF arms (UR3/5/10, Panda, iiwa, xArm6/7, Jaco, Z1, SO-100, SO-101), how many pass the gate with real tracking.
+- **Baseline (2026-12-29):** 4/11 (saved 512 px tracks refitted with the newest fit, clean renders).
+- **Target:** 8/11 on clean renders, then a first number on realistic footage. Date: to agree.
+- **Guardrail:** tree and joint types right on 11/11.
+- **Method:** the real-robot thread's batch (`run_demo.py --robot NAME ...`, `refit_all.py`).
+
+### 3. Control the robot with the learned model
+- **Outcome:** the learned model can send the arm where it is asked to go.
+- **Metric:** median open-loop reaching error, % of arm length, with the learned model.
+- **Baseline:** unknown for the two-camera, realistic setup. Measuring it is the first task.
+- **Target:** to agree once measured.
+- **Guardrail:** goal 1's pass count.
+- **Method:** the reaching metric printed by `run_demo.py`.
+
+### 4. Stay cheap
+- **Outcome:** anyone can reproduce it.
+- **Metric:** hardware needed and run time per arm.
+- **Baseline (2026-12-29):** two webcams (simulated) and one RTX 3070; 35-60 min per arm.
+- **Target:** no extra hardware; 60 min or less per arm.
+- **Guardrail:** goal 1.
+- **Method:** wall time printed by `run_demo.py`.
+
+## Subsystem goals
+
+### Tracking (supports goal 1)
+- **Metric:** tracked vs true point error on arm 0, cheap webcam, 512 px: median and 90th percentile, px.
+- **Baseline (2026-12-29):** camera 1: 1.16 / 8.6 px, camera 2: 1.05 / 6.4 px (clean: 0.45 / 4.4 px).
+- **Target:** 90th percentile 3 px or less on the cheap webcam.
+- **Guardrail:** 80 % or more of points marked visible.
+- **Method:** `python scripts/tracking_video.py --seed 0 --realism high --size 512`.
+
+### Fit (supports goals 1 and 2)
+- **Metric:** worst axis error with the tracker's tracks minus worst axis error with perfect tracks on the same points.
+- **Baseline:** unknown with the newest fit. Measure on the saved tracks first.
+- **Target:** under 1 deg.
+- **Guardrail:** fit time 5 min or less per arm.
+- **Method:** `--tracker oracle --seen-points` vs `--tracker tapir` on the same seed.

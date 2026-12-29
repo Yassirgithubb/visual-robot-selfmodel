@@ -32,6 +32,9 @@ from .structure import Structure
 
 torch.set_default_dtype(torch.float64)
 NJ = 7  # params per joint: a(3) p(3) log-gain(1)
+# rad per unit command. Sweeps use commands in steps of 1/3, where a gain of g + 6 pi looks the same as g and
+# 6 pi - g looks like g about the reversed axis: beyond 3 pi a gain can only be such a copy.
+MAX_GAIN = 3 * np.pi
 NR = 6  # params per estimated camera: rotation vector(3), translation(3)
 
 
@@ -272,7 +275,11 @@ def solve(pb: MVProblem, xj0: np.ndarray, X00: np.ndarray, max_iter: int = 100, 
     m = C * T * P * 2
     xj, X0 = np.array(xj0, float), np.array(X00, float)
 
+    hinges = [NJ * k + 6 for k, ty in enumerate(pb.types) if ty == "hinge"]
+
     def evaluate(xj, X0):
+        if len(hinges) and xj[hinges].max() > np.log(MAX_GAIN):
+            return None, None, np.inf
         r = _residual(pb, S, torch.as_tensor(xj), torch.as_tensor(X0)).numpy()
         c, w = _robust((r[:m].reshape(-1, 2) ** 2).sum(1), loss, f_scale)
         return r, w, c.sum() + (r[m:] ** 2).sum()
@@ -325,12 +332,101 @@ def rms_of(r: np.ndarray, weight: np.ndarray) -> float:
     return float(np.sqrt((r ** 2).sum() / max(1.0, 2 * (weight > 0).sum())))
 
 
+# ----------------------------------------------------------------------------- better starts
+def _joints_of(xj, n):
+    J = xj[:NJ * n].reshape(n, NJ)
+    w = J[:, :3] / np.linalg.norm(J[:, :3], axis=1, keepdims=True)
+    return w, J[:, 3:6] - (J[:, 3:6] * w).sum(1, keepdims=True) * w, np.exp(J[:, 6])
+
+
+def points_under_links(obs, weight, u, types, joints, chains, rig, loss, f_scale, center, rounds: int = 6):
+    """For every point and every link: where the point sits if it is on that link, and how well that explains
+    its tracks in all cameras and frames. The joints are held fixed, so each case is a small linear problem
+    (triangulation over time), reweighted a few times to shut out bad observations. A still point seen by one
+    camera has no measurable depth: it is put on its ray as near as possible to center, the middle of the arm.
+    Returns X [L, P, 3] and the robust cost [L, P] per unit of weight (inf where it cannot be placed)."""
+    C, T, P, _ = obs.shape
+    w, p, g = (torch.as_tensor(a) for a in joints)
+    lt = link_transforms(types, w, p, g, chains, torch.as_tensor(u))
+    y = np.stack([(np.nan_to_num(obs[c]) - rig[c]["K"][:2, 2]) / rig[c]["K"][[0, 1], [0, 1]] for c in range(C)])
+    f = np.array([rig[c]["K"][0, 0] for c in range(C)])
+    seen = weight > 0
+    min_depth = 0.3 * float(center[2])
+    enough = (seen.sum((0, 1)) >= 4)
+    Xs, costs = [], []
+    for R, t in lt:
+        R, t = R.numpy(), t.numpy()
+        Rc = np.stack([cam["R"] @ R for cam in rig])  # [C, T, 3, 3]
+        tc = np.stack([t @ cam["R"].T + cam["t"] for cam in rig])  # [C, T, 3]
+        # y_i * (r_3 X + t_3) - (r_i X + t_i) = 0, divided by the depth to be in pixels
+        A = y[..., None] * Rc[:, :, None, None, 2, :] - Rc[:, :, None, :2, :]  # [C, T, P, 2, 3]
+        b = tc[:, :, None, :2] - y * tc[:, :, None, 2:3]  # [C, T, P, 2]
+        wt = weight.astype(float).copy()
+        for _ in range(rounds):
+            AtA = np.einsum("ctp,ctpia,ctpib->pab", wt, A, A)
+            tr = np.trace(AtA, axis1=1, axis2=2)[:, None, None]
+            ridge = 1e-6 * tr + 1e-12
+            Atb = np.einsum("ctp,ctpia,ctpi->pa", wt, A, b) + ridge[..., 0] * center
+            X = np.linalg.solve(AtA + ridge * np.eye(3), Atb[..., None])[..., 0]
+            z = np.einsum("ctj,pj->ctp", Rc[:, :, 2], X) + tc[:, :, None, 2]
+            r = (np.einsum("ctpia,pa->ctpi", A, X) - b) / np.maximum(z, min_depth)[..., None]
+            c, rw = _robust((r ** 2).sum(-1) * (f[:, None, None] ** 2), loss, f_scale)
+            wt = weight * rw / np.maximum(z, min_depth) ** 2
+        c = np.where(z > min_depth, c, 1e6)  # a point at the camera itself would fit any track
+        cost = (c * weight).sum((0, 1)) / np.maximum(weight.sum((0, 1)), 1e-9)
+        ok = enough & np.isfinite(cost) & (cost < 1e5)
+        Xs.append(X)
+        costs.append(np.where(ok, cost, np.inf))
+    return np.array(Xs), np.array(costs)
+
+
+def start_one_joint(obs, weight, u, joint, X0, kind, rig, loss, f_scale):
+    """Fit one joint to its own sweep, from its closed-form start (None if there is none) and, if that is
+    missing or leaves a large error, from axes in 14 directions. obs [C, F, P, 2] of the points it moves,
+    u [F] its commands. Works from one-camera tracks too, where nothing can be triangulated."""
+    seen = weight > 0
+
+    def fit(kind, x):
+        pb = MVProblem(obs, weight, u[:, None], [kind], [[], [0]], np.ones(len(X0), int), rig)
+        x, X, r = solve(pb, x, X0, max_iter=25, loss=loss, f_scale=4 * f_scale, tol=1e-3)
+        x, X, r = solve(pb, x, X, max_iter=25, loss=loss, f_scale=f_scale, tol=1e-3)
+        s = (r ** 2).sum(-1)
+        return float(_robust(s, loss, f_scale)[0][seen].mean()), kind, x
+
+    best = None
+    if joint is not None:
+        best = fit(kind, joint)
+        if best[0] < f_scale ** 2:  # about what tracking noise alone gives
+            return best
+    center = X0.mean(0)
+    dirs = np.array([[a, b, c] for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)
+                     if abs(a) + abs(b) + abs(c) in (1, 3)], float)
+    for d in dirs:
+        new = fit("hinge", np.concatenate([d / np.linalg.norm(d), center, [np.log(0.8)]]))
+        if best is None or new[0] < 0.8 * best[0]:
+            best = new
+    return best
+
+
 # ----------------------------------------------------------------------------- identification
 def _ray_point(px, cam, depth):
     """Point on camera cam's ray through pixel px at that camera's depth, in camera 0's frame."""
     K = cam["K"]
     Xc = np.array([(px[0] - K[0, 2]) / K[0, 0], (px[1] - K[1, 2]) / K[1, 1], 1.0]) * depth
     return cam["R"].T @ (Xc - cam["t"])
+
+
+def _all_chains(st: Structure, n: int) -> list:
+    """The links of st, then one for every joint whose link got no points."""
+    chains = [list(c) for c in st.chains]
+    for k in range(n):
+        if not any(c and c[-1] == k for c in chains):
+            c, j = [], k
+            while j >= 0:
+                c.append(j)
+                j = int(st.channel_parent[j])
+            chains.append(c[::-1])
+    return chains
 
 
 def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, st: Structure, rig: list,
@@ -412,22 +508,60 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
 
     # ---- Stage B: bundle adjustment in every camera ----
     def problem(pts, wgt):
-        return MVProblem(tracks[:, :, pts], wgt, commands, types, st.chains, point_link[pts], rig, estimate_rig)
+        return MVProblem(tracks[:, :, pts], wgt, commands, types, chains, point_link[pts], rig, estimate_rig)
 
     wgt = weight[:, :, moving]
-    # single-joint commands first: an error at the base is not carried on through the joints after it, so the
-    # fit starts closer. Then all commands together.
+    # each joint on its own sweep first: needs no order, and finds joints that stage A could not
+    for k in range(n):
+        d = np.isin(moving, downstream[k])
+        if d.sum() < 3:
+            continue
+        fr = np.concatenate([[0], np.asarray(sweeps[k], int)])
+        o = slice(NJ * k, NJ * (k + 1))
+        cost, kind, x = start_one_joint(tracks[:, fr][:, :, moving[d]], wgt[:, fr][:, :, d], commands[fr, k],
+                                        xj[o] if k in stageA else None, X0[d], types[k], rig, loss, f_scale)
+        types[k], xj[o] = kind, x
+        if verbose and k not in stageA:
+            print(f"  channel {k}: {kind} found from its own sweep")
+
+    # Then all joints on the single-joint commands (an error at the base is not carried on through the joints
+    # after it), then on all commands. In between, each point goes to the link that explains its tracks best:
+    # the structure step can only judge a point by the sweeps in which it was seen.
     single = np.unique(np.concatenate([[0], *[np.asarray(f, int) for f in sweeps.values()]])).astype(int)
-    if len(single) < T:
-        pb1 = MVProblem(tracks[:, single][:, :, moving], wgt[:, single], commands[single], types, st.chains,
-                        point_link[moving], rig, estimate_rig)
-        xj, X0, r = solve_graduated(pb1, xj, X0, loss, f_scale)
-        if verbose:
-            print(f"  stage B, single-joint commands: rms {rms_of(r, wgt[:, single]):.2f} px")
-    pb = problem(moving, wgt)
-    xj, X0, r = solve_graduated(pb, xj, X0, loss, f_scale)
-    if verbose:
-        print(f"  stage B: rms {rms_of(r, wgt):.2f} px over {C} cameras, {T} frames, {len(moving)} points")
+    chains = _all_chains(st, n)
+    wgt_all = weight.copy()
+    center = np.median(X0, axis=0) if len(X0) else np.array([0.0, 0.0, 1.0])
+
+    def _rig_of(xj):
+        pb = MVProblem(None, None, None, types, chains, None, rig, estimate_rig)
+        return [dict(rig[c], R=R.numpy(), t=t.numpy()) for c, (R, t) in enumerate(_unpack(pb, torch.as_tensor(xj))[4])]
+
+    def place(xj, frames, link):
+        Xl, cost = points_under_links(tracks[:, frames], wgt_all[:, frames], commands[frames], types,
+                                      _joints_of(xj, n), chains, _rig_of(xj), loss, f_scale, center)
+        best = cost.argmin(0)
+        now = np.where(link >= 0, cost[np.maximum(link, 0), np.arange(P)], np.inf)
+        low = cost.min(0)
+        new = np.where(np.isfinite(low) & (low < 0.7 * now) & (now - low > 0.25), best, link)
+        # 0.25 px^2: a smaller gain is tracking noise, and would move still points of the base onto the first link
+        new[(link < 0) & (low > 4 * f_scale ** 2)] = -1  # fits nowhere
+        return new, Xl[np.maximum(new, 0), np.arange(P)]
+
+    for frames in ([single] if len(single) < T else []) + [np.arange(T)]:
+        for it in range(6):
+            new, Xp = place(xj, frames, point_link)
+            changed = int((new != point_link).sum())
+            if it and not changed:
+                break
+            point_link = new
+            moving = np.flatnonzero((point_link > 0) & (wgt_all[:, frames].sum((0, 1)) > 0))
+            X0, wgt = Xp[moving], wgt_all[:, :, moving]
+            pb = MVProblem(tracks[:, frames][:, :, moving], wgt[:, frames], commands[frames], types, chains,
+                           point_link[moving], rig, estimate_rig)
+            xj, X0, r = solve_graduated(pb, xj, X0, loss, f_scale)
+            if verbose:
+                what = "all commands" if len(frames) == T else "single-joint commands"
+                print(f"  stage B, {what}: rms {rms_of(r, wgt[:, frames]):.2f} px, {len(moving)} points, {changed} moved to another link")
     # bad tracks: drop a point's track in one camera if its error there is far above the rest
     seen = (wgt > 0).sum(1)  # [C, P]
     prc = np.sqrt((r ** 2).sum(-1).sum(1) / np.maximum(seen, 1))
@@ -449,6 +583,9 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
     X0full = np.full((P, 3), np.nan)
     X0full[moving] = X0
     K0 = rig[0]["K"]
+    used = [li for li in range(len(chains)) if li < len(st.chains) or (point_link == li).any()]
+    renum = {li: i for i, li in enumerate(used)}
+    point_link, chains = np.array([renum.get(int(li), -1) for li in point_link]), [chains[li] for li in used]
     return KinematicModel(types, w.detach().numpy(), p.detach().numpy(), g.detach().numpy(), float(K0[0, 0]),
-                          K0[:2, 2].copy(), X0full, point_link, st.chains, st.channel_parent,
+                          K0[:2, 2].copy(), X0full, point_link, chains, st.channel_parent,
                           rig=out_rig, metric=not estimate_rig)

@@ -8,10 +8,10 @@ scored against the simulator's true geometry (or the URDF).
 ### 1. Learn a robot's geometry from realistic two-camera video and commands alone
 - **Outcome:** someone with two webcams gets a correct kinematic model (URDF) of their arm.
 - **Metric:** arms passing the gate, 5 random 4-joint arms (seeds 0-4), two cameras, realistic footage.
-- **Baseline (2026-12-29):** good webcam 1/5, cheap webcam in a dim room 0/5. Clean renders 4/5.
-- **Target:** good webcam 4/5, cheap webcam 3/5, by Thursday 2026-12-31.
+- **Baseline (2026-12-29):** good webcam 1/5 (normal view). Clean renders 4/5. The setup uses a good webcam (user, 2026-12-29), so cheap-webcam footage is no longer a target.
+- **Target:** good webcam 4/5 by Thursday 2026-12-31.
 - **Guardrail:** clean renders stay at 4/5 or better; the joint tree and joint types stay right on every arm (5/5 today).
-- **Method:** `python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 --iterate 3 --realism low|high` for S = 0..4, on the 3070.
+- **Method:** `python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 --realism low --fovy 30` (impossible poses removed by default) for S = 0..4, on the 3070.
 
 ### 2. Work on real robot designs, not only random arms
 - **Outcome:** the method holds on the arms people actually own.
@@ -40,11 +40,11 @@ scored against the simulator's true geometry (or the URDF).
 ## Subsystem goals
 
 ### Tracking (supports goal 1)
-- **Metric:** tracked vs true point error on arm 0, cheap webcam, 512 px: median and 90th percentile, px.
-- **Baseline (2026-12-29):** camera 1: 1.16 / 8.6 px, camera 2: 1.05 / 6.4 px (clean: 0.45 / 4.4 px).
-- **Target:** 90th percentile 3 px or less on the cheap webcam.
+- **Metric:** tracked vs true point error on arm 0, good webcam, 512 px: median and 90th percentile, px.
+- **Baseline (2026-12-29):** unknown on the good webcam alone; the 5-arm runs give 1.3-2.3 px typical and 8.5-11 px at 90 %. Clean: 0.45 / 4.4 px.
+- **Target:** 90th percentile 3 px or less on the good webcam.
 - **Guardrail:** 80 % or more of points marked visible.
-- **Method:** `python scripts/tracking_video.py --seed 0 --realism high --size 512`.
+- **Method:** `python scripts/tracking_video.py --seed 0 --realism low --size 512`.
 
 ### Fit (supports goals 1 and 2)
 - **Metric:** worst axis error with the tracker's tracks minus worst axis error with perfect tracks on the same points.

@@ -1,0 +1,28 @@
+      impossible poses replaced: {'sweep_shrunk': 4, 'random_redrawn': 58, 'random_shrunk': 0}
+      tapir tracker: 3225 video frames, 70% of observations visible, error vs true points median 1.30 px, 90th percentile 8.48 px; render + track 1087 s
+[1/5] excitation: 125 commands, 500 tracked points (tapir), 2 camera(s)
+[2/5] structure: 5 links, parent channel per channel [1, 2, -1, 0]
+  triangulated 46% of moving points at home
+  stage A channel 0: hinge from 6 rigid motions of 209 points
+  stage A channel 1: hinge from 6 rigid motions of 347 points
+  stage A channel 2: hinge from 6 rigid motions of 408 points
+  stage A channel 3: hinge from 5 rigid motions of 160 points
+  stage A voted out 1 bad tracks
+  stage B: rms 4.08 px over 2 cameras, 125 frames, 407 points
+  stage B after dropping 36 bad camera tracks: rms 3.16 px, 383 points
+[3/5] fit done in 1097 s
+[4/5] exported URDF and DH (outputs\goal\low_fov30\seed0); DH vs PoE tool position max diff 0.000 mm
+[5/5] evaluation
+
+  tree correct: True   joint types correct: True   focal error 0.00%
+  metric model from the calibrated rig, scored without the true scale; its scale is off by 0.07%
+  channel  type(true/est)   axis err   axis position err   gain err
+        0  hinge/hinge       2.57 deg       1.42 % of arm      11.55 %
+        1  hinge/hinge       1.21 deg       1.71 % of arm       8.03 %
+        2  hinge/hinge       1.49 deg       1.37 % of arm       4.04 %
+        3  hinge/hinge       6.87 deg       0.34 % of arm      18.75 %
+  held-out prediction RMS: 6.90 px
+  reaching, open loop:   median 6.20 px, max 29.60 px
+  reaching, + 4 servo steps: median 0.68 px, max 1.86 px
+  phase-2 gate (axis < 2 deg, position < 1%, reach < 5 px): FAIL
+  phase-3 gate (axis < 4 deg, position < 2%): FAIL

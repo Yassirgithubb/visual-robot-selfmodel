@@ -1,0 +1,76 @@
+{
+  "seed": 2,
+  "robot": null,
+  "joints": 4,
+  "tracker": "tapir",
+  "tracker_stats": {
+    "points": 500,
+    "zoomed_points": 408,
+    "frames": 3225,
+    "cameras": 2,
+    "cam0_points": 366,
+    "cam0_err_median_px": 2.073574000425075,
+    "cam1_points": 375,
+    "cam1_err_median_px": 2.444266176186958,
+    "visible_frac": 0.8947260458839407,
+    "seen_by_all_cams": 241,
+    "err_median_px": 2.2556636736751736,
+    "err_p90_px": 11.11616522647104,
+    "seconds": 1256.3873155117035
+  },
+  "geometry": {
+    "scale": 1.0,
+    "metric": true,
+    "scale_err_pct": 0.06464484524018044,
+    "joints": [
+      {
+        "channel": 0,
+        "type_true": "hinge",
+        "type_est": "hinge",
+        "axis_err_deg": 1.0051514862715414,
+        "axis_pos_err_pct": 1.4324866908245408,
+        "gain_err_pct": 0.8366033665345661
+      },
+      {
+        "channel": 1,
+        "type_true": "hinge",
+        "type_est": "hinge",
+        "axis_err_deg": 1.1554139109740913,
+        "axis_pos_err_pct": 0.9353635764068478,
+        "gain_err_pct": 0.42435914218494625
+      },
+      {
+        "channel": 2,
+        "type_true": "hinge",
+        "type_est": "hinge",
+        "axis_err_deg": 1.0796270447943372,
+        "axis_pos_err_pct": 1.2344766987601747,
+        "gain_err_pct": 1.4367752381835188
+      },
+      {
+        "channel": 3,
+        "type_true": "hinge",
+        "type_est": "hinge",
+        "axis_err_deg": 12.924305831746173,
+        "axis_pos_err_pct": 0.622978277005462,
+        "gain_err_pct": 18.690016386033328
+      }
+    ],
+    "tree_correct": true,
+    "types_correct": true,
+    "focal_err_pct": 0.0,
+    "max_axis_err_deg": 12.924305831746173,
+    "max_axis_pos_err_pct": 1.4324866908245408
+  },
+  "holdout_rms_px": 7.278737341871216,
+  "reaching": {
+    "open_loop_px_median": 3.468549476220197,
+    "open_loop_px_max": 8.47472206342074,
+    "closed_loop_px_median": 0.6382490961296683,
+    "closed_loop_px_max": 1.8487467962360011
+  },
+  "dh_vs_poe_m": 1.8711829715286867e-14,
+  "gate_pass": false,
+  "gate_4_2_pass": false,
+  "seconds": 1318.983720779419
+}

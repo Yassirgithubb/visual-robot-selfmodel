@@ -93,3 +93,39 @@ def denoiser(strength: float = 5.0):
     def run(rgb: np.ndarray) -> np.ndarray:
         return cv2.fastNlMeansDenoisingColored(np.ascontiguousarray(rgb), None, strength, strength, 5, 15)
     return run
+
+
+class MotionMask:
+    """Keep only pixels that move: the cameras are fixed, so a background image is learned
+    from the video itself (per-pixel median of frames with the arm in different poses),
+    and every pixel close to it is set to the background's mean grey. A soft, dilated mask
+    keeps the arm's edges and texture intact. Shadows the arm casts also count as moving."""
+
+    def __init__(self, thresh: float = 25.0, grow_px: int = 7):
+        self.thresh, self.grow = thresh, grow_px
+        self.bg = {}
+
+    def learn(self, robot, commands, n: int = 15, seed: int = 0):
+        """Render the arm at n commands spread over the schedule and take the median per camera."""
+        idx = np.linspace(0, len(commands) - 1, n).astype(int)
+        shots = {c: [] for c in range(len(robot.cams))}
+        mask, robot.motion_mask = getattr(robot, "motion_mask", None), None  # learn from unmasked frames
+        for i in idx:
+            robot.command(commands[i])
+            for c in shots:
+                shots[c].append(robot.render(c).astype(np.int16))
+        robot.motion_mask = mask
+        robot.reset()
+        self.bg = {c: np.median(np.stack(s), 0).astype(np.int16) for c, s in shots.items()}
+
+    def __call__(self, rgb: np.ndarray, cam: int = 0) -> np.ndarray:
+        bg = self.bg.get(cam)
+        if bg is None:
+            return rgb
+        diff = cv2.GaussianBlur(np.abs(rgb.astype(np.int16) - bg).max(-1).astype(np.float32), (0, 0), 1.5)
+        m = (diff > self.thresh).astype(np.uint8)
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))  # drops isolated noise
+        m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * self.grow + 1,) * 2))
+        soft = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 2.0)[..., None]
+        fill = np.float32(bg.mean())
+        return (rgb * soft + fill * (1 - soft)).astype(np.uint8)

@@ -114,6 +114,8 @@ def main():
                     help="make the video look like real camera footage: random lighting and shadows, noise, grain, blur, compression")
     ap.add_argument("--denoise", type=float, default=0.0, metavar="H",
                     help="denoise every frame before tracking (non-local means, strength H; about 5-10 for --realism high)")
+    ap.add_argument("--moving-only", action="store_true",
+                    help="track on frames where only moving pixels are kept (background learned from the video)")
     ap.add_argument("--gray", action="store_true", help="with --realism: black and white cameras")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
     ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
@@ -155,6 +157,12 @@ def main():
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
+    if args.moving_only:
+        from selfmodel.sim.camera_fx import MotionMask
+
+        mm = MotionMask()
+        mm.learn(robot, cmds)
+        robot.motion_mask = mm
     tstats, visible, weight = {}, None, None
     if args.tracker == "oracle":
         if args.seen_points:
@@ -171,7 +179,7 @@ def main():
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
                  f"{f'_cube{args.cube}' if args.cube else ''}"
-                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}")
+                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None

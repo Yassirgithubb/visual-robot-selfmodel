@@ -177,7 +177,9 @@ class SimRobot:
         fx = getattr(self, "fx", None)
         img = fx(img, cam) if fx is not None else img
         den = getattr(self, "denoise", None)
-        return den(img) if den is not None else img
+        img = den(img) if den is not None else img
+        mm = getattr(self, "motion_mask", None)
+        return mm(img, cam) if mm is not None else img
 
     def set_camera_fx(self, fx):
         """Pass frames through a camera model (selfmodel.sim.camera_fx.CameraFX) and relight the scene."""

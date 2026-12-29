@@ -567,15 +567,27 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
     prc = np.sqrt((r ** 2).sum(-1).sum(1) / np.maximum(seen, 1))
     med = np.median(prc[seen > 0])
     bad = (prc > max(outlier_px, 3 * med)) & (seen > 0)
-    if bad.any():
+    # points that two links explain about equally well: harmless in the fit, but on new commands they predict
+    # the motion of the wrong link. Left out, unless their link would keep fewer than 3 points.
+    _, cost = points_under_links(tracks[:, :, moving], wgt, commands, types, _joints_of(xj, n), chains, _rig_of(xj),
+                                 loss, f_scale, center)
+    here = np.arange(len(moving))
+    own = cost[point_link[moving], here]
+    cost[point_link[moving], here] = np.inf
+    unclear = cost.min(0) < 1.5 * own + 0.25
+    for li in np.unique(point_link[moving]):
+        on = point_link[moving] == li
+        if (on & ~unclear).sum() < 3:
+            unclear &= ~on
+    if bad.any() or unclear.any():
         wgt = wgt * ~bad[:, None, :]
-        alive = (wgt > 0).any(1).any(0)
+        alive = (wgt > 0).any(1).any(0) & ~unclear
         point_link[moving[~alive]] = -1
         moving, X0, wgt = moving[alive], X0[alive], wgt[:, :, alive]
         pb = problem(moving, wgt)
         xj, X0, r = solve(pb, xj, X0, loss=loss, f_scale=f_scale)
         if verbose:
-            print(f"  stage B after dropping {int(bad.sum())} bad camera tracks: rms {rms_of(r, wgt):.2f} px, "
+            print(f"  stage B after dropping {int(bad.sum())} bad camera tracks and {int(unclear.sum())} points of unclear link: rms {rms_of(r, wgt):.2f} px, "
                   f"{len(moving)} points")
 
     w, p, g, _, cams = _unpack(pb, torch.as_tensor(xj))

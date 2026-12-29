@@ -208,10 +208,15 @@ def main():
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None
-        if cache.exists() and not args.iterate:  # tracking is the slow part; reuse it when only the fit changes
+        if cache.exists() and (args.stabilize or not args.iterate):  # tracking is the slow part; reuse it when only the fit changes
             z = np.load(cache, allow_pickle=True)
             tracks, visible, weight, tstats = z["tracks"], z["visible"], z["weight"], z["stats"].item()
             robot.set_points(z["local"], z["link"])
+            if args.iterate:
+                from selfmodel.perception.pipeline import session_from_tracks
+
+                session = session_from_tracks(robot, cmds, tracks, visible, weight, args.checkpoint, size=args.size,
+                                              move_s=args.move_s)
         else:
             t_track = time.time()
             if multi:

@@ -401,6 +401,37 @@ def frame_commands(commands: np.ndarray, frames, fps: int, move_s: float, hold_s
     return np.array(out)
 
 
+def session_from_tracks(robot, commands: np.ndarray, tracks: np.ndarray, visible: np.ndarray, weight: np.ndarray,
+                        checkpoint: str | None, size: int = 256, fps: int = 20, move_s: float = 0.8,
+                        hold_s: float = 0.5, device: str | None = None) -> dict:
+    """What retrack_with_model(stabilize=True) needs, rebuilt from a saved first pass: only the stops are filmed
+    again, one frame each. Lets a run go on after the first pass without tracking the whole video again.
+    The robot must hold the points of that pass (set_points)."""
+    C, T, P, _ = tracks.shape
+    per_cmd = int(round(move_s * fps)) + int(round(hold_s * fps))
+    settled = [k * per_cmd for k in range(T)]
+    robot.reset()
+    frames, oracle = [[] for _ in range(C)], {}
+    for u, s in zip(commands, settled):
+        robot.command(u)
+        for c in range(C):
+            frames[c].append(robot.render(c).copy())
+        oracle[s] = (robot.data.xpos[robot.body_ids].copy(), robot.data.xmat[robot.body_ids].copy())
+    trks, raw0, qpx = [], [], []
+    for c in range(C):
+        cols = np.flatnonzero(visible[c, 0])
+        q = tracks[c, 0, cols].astype(np.float32)  # the first frame's track is the picked pixel itself
+        trk = TapirTracker(checkpoint, size=size, device=device)
+        trk.start(frames[c][0], q)
+        trk.frames, trk.index = frames[c], list(settled)
+        trks.append(trk)
+        qpx.append(q)
+        conf = np.where(visible[c], np.maximum(weight[c], 0.51), 0.0)
+        raw0.append([cols, {s: (tracks[c, t, cols], conf[t, cols]) for t, s in enumerate(settled)}])
+    return dict(trks=trks, raw0=raw0, settled=settled, window={s: [s] for s in settled}, oracle=oracle,
+                local=robot.local_pts, link=robot.true_link, qpx=qpx, fps=fps, move_s=move_s, hold_s=hold_s)
+
+
 def retrack_with_model(robot, session: dict, model, commands: np.ndarray, fallback: bool = True, min_points: int = 3,
                        stabilize: bool = False):
     """One round of model-guided tracking. The fitted model predicts where every point is in every

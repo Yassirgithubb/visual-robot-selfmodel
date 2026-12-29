@@ -40,13 +40,15 @@ def main():
     ap.add_argument("--size", type=int, default=512)
     ap.add_argument("--max-points", type=int, default=150)
     ap.add_argument("--commands", type=int, default=0, help="how many commands to film; 0 = all sweeps (one joint at a time)")
+    ap.add_argument("--fovy", type=float, default=45.0, help="camera field of view, deg; smaller = the arm fills more of the image")
+    ap.add_argument("--move-s", type=float, default=0.8, help="seconds per move; larger = slower moves")
     ap.add_argument("--checkpoint", default="checkpoints/bootstapir_checkpoint_v2.pt")
     ap.add_argument("--out", default="outputs/tracking.mp4")
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
     spec = random_arm(rng, args.joints)
-    cam = random_camera(rng, spec)
+    cam = random_camera(rng, spec, fovy=args.fovy)
     robot = SimRobot(spec, [cam, second_camera(spec, cam, 45.0)], rng)
     if args.realism != "none":
         from selfmodel.sim.camera_fx import CameraFX
@@ -58,7 +60,7 @@ def main():
     if args.moving_only:
         from selfmodel.sim.camera_fx import MotionMask
         mm = MotionMask(); mm.learn(robot, cmds); robot.motion_mask = mm
-    n_cmd = args.commands or (1 + sum(len(s) for s in sweeps) if hasattr(sweeps[0], "__len__") else 1 + 7 * spec.n_joints)
+    n_cmd = args.commands or 1 + 7 * spec.n_joints  # home, then the one-joint-at-a-time sweeps
     cmds = cmds[:n_cmd]
 
     _, local, link, seen, _ = pick_points_multi(robot, args.max_points, fill=True)
@@ -70,7 +72,7 @@ def main():
             frames[c].append(rgb0 if c == 0 else robot.render(c))
             truth[c].append(robot.observe(noise=False, cam=c))
 
-    run_video(robot, cmds, on_frame)
+    run_video(robot, cmds, on_frame, move_s=args.move_s)
     print(f"{len(frames[0])} frames, {len(cmds)} commands", flush=True)
 
     trk = TapirTracker(args.checkpoint, size=args.size, stride=1)

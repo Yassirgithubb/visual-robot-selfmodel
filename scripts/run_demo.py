@@ -116,6 +116,8 @@ def main():
                     help="denoise every frame before tracking (non-local means, strength H; about 5-10 for --realism high)")
     ap.add_argument("--moving-only", action="store_true",
                     help="track on frames where only moving pixels are kept (background learned from the video)")
+    ap.add_argument("--fovy", type=float, default=45.0, help="camera field of view, deg; smaller = the arm fills more of the image")
+    ap.add_argument("--move-s", type=float, default=0.8, help="seconds per move in the video; larger = slower moves")
     ap.add_argument("--gray", action="store_true", help="with --realism: black and white cameras")
     ap.add_argument("--cameras", type=int, choices=[1, 2], default=1, help="2 = a stereo rig (two cameras)")
     ap.add_argument("--cam-angle", type=float, default=45.0, help="degrees between the two cameras, seen from the arm")
@@ -133,7 +135,7 @@ def main():
         spec = make_spec(args.robot, arm, robot_def.home, rng)
     else:
         spec = random_arm(rng, args.joints, p_slide=args.slide_prob)
-    cam = random_camera(rng, spec)
+    cam = random_camera(rng, spec, fovy=args.fovy)
     cams = [cam] + ([second_camera(spec, cam, args.cam_angle)] if multi else [])
     if args.robot:
         robot = UrdfRobot(arm, spec, cams, rng, noise_px=args.noise, textured=args.speckle)
@@ -179,7 +181,7 @@ def main():
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
         setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
                  f"{f'_cube{args.cube}' if args.cube else ''}"
-                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}")
+                 f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None
@@ -191,7 +193,7 @@ def main():
             t_track = time.time()
             if multi:
                 tracks, visible, weight, tstats = collect_video_tracks_multi(
-                    robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk,
+                    robot, cmds, args.tracker, args.checkpoint, args.max_points, size=args.size, chunk=args.chunk, move_s=args.move_s,
                     fill=args.fill, sweeps=sweeps, zoom_last=args.zoom_last, zoom_fallback=not args.no_zoom_fallback,
                     keep_session=bool(args.iterate))
                 session = tstats.pop("session", None)

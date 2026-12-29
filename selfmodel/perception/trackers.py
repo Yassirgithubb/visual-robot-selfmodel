@@ -154,6 +154,47 @@ class TapirTracker:
             tracks[start:end], conf[start:end] = tr / scale + [bx, by] - 0.5, cf
         return tracks, conf
 
+    def track_stabilized(self, points: np.ndarray, guide: np.ndarray, use: np.ndarray | None = None,
+                         chunk: int = 12, pad: int = 16, min_side: int = 64):
+        """Track points of one link in a small picture that moves, turns and scales with the link.
+
+        use: which stored frames to track (positions in self.frames, first frame first); None = all.
+        guide [F, P, 2]: where a fitted model puts these points in those frames. For each frame the best
+        shift + turn + scale from the first frame to the guide is taken out before TAPIR sees it, and put back
+        afterwards. TAPIR reports a few percent less motion than there is, for all points of a link alike; here
+        it only sees what the model got wrong, so that error becomes a few percent of a small number.
+        Returns (tracks [F, P, 2], confidence [F, P])."""
+        stored = self.frames if use is None else [self.frames[i] for i in use]
+        P, F = len(points), len(stored)
+        lo, hi = points.min(0) - pad, points.max(0) + pad
+        side = float(max(*(hi - lo), min_side))
+        corner, scale = (lo + hi - side) / 2, self.size / side
+        c0 = points.mean(0)
+        z0 = (points - c0) @ [1, 1j]
+        M = np.zeros((F, 2, 3))  # first-frame pixel -> pixel in frame f
+        for f in range(F):
+            g = points if f == 0 else guide[f]
+            z = (g - g.mean(0)) @ [1, 1j]
+            a = (np.conj(z0) @ z) / max(float(np.sum(np.abs(z0) ** 2)), 1e-9) if P > 1 else 1.0
+            a = a / max(abs(a), 1e-9) * np.clip(abs(a), 0.5, 2.0)
+            R = np.array([[a.real, -a.imag], [a.imag, a.real]])
+            M[f] = np.hstack([R, (g.mean(0) - R @ c0)[:, None]])
+        # input pixel -> first-frame pixel (pixel centres at integers in both)
+        In = np.diag([1 / scale, 1 / scale, 1.0])
+        In[:2, 2] = corner + (0.5 / scale - 0.5)
+        frames = [cv2.warpAffine(img, M[f] @ In, (self.size, self.size), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP)
+                  for f, img in enumerate(stored)]
+        q0 = (points - corner + 0.5) * scale
+        tracks, conf = np.zeros((F, P, 2)), np.zeros((F, P))
+        tracks[0], conf[0] = points, 1.0
+        for start in range(1, F, chunk - 1):
+            end = min(F, start + chunk - 1)
+            tr, cf = self._run([frames[0]] + frames[start:end], q0)
+            home = tr / scale + corner - 0.5
+            tracks[start:end] = np.einsum("fij,fpj->fpi", M[start:end, :, :2], home) + M[start:end, None, :, 2]
+            conf[start:end] = cf
+        return tracks, conf
+
     def release(self):
         """Drop the stored frames and free GPU memory before the fit, which is slow and runs on the CPU."""
         self.frames = None

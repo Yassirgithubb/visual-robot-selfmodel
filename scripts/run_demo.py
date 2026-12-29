@@ -19,7 +19,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Headless rendering on Linux; Windows and macOS use MuJoCo's default backend.
-if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", "--seen-points", "--place-camera", "lk", "tapir")):
+if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", "--seen-points", "--place-camera", "--frame", "lk", "tapir")):
     os.environ.setdefault("MUJOCO_GL", "egl")  # must be set before mujoco is imported
 
 from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
@@ -75,6 +75,8 @@ def main():
                     help="with --robot: mount a patterned cube of this side on the last link, m (for arms that end in a bare flange)")
     ap.add_argument("--place-camera", action="store_true",
                     help="with --robot: pick, out of 24 random viewpoints, the one that shows every link best")
+    ap.add_argument("--frame", action="store_true",
+                    help="with --robot: rehearse the commands once and move each camera in until the arm just fits the image")
     ap.add_argument("--speckle", action="store_true", help="with --robot: speckle the links, like the random arms")
     ap.add_argument("--slide-prob", type=float, default=0.0)
     ap.add_argument("--noise", type=float, default=0.5, help="tracking noise, px")
@@ -104,6 +106,9 @@ def main():
     ap.add_argument("--iterate", type=int, default=0, metavar="N",
                     help="two cameras + TAPIR: up to N rounds of re-tracking every link with a crop that follows the "
                          "fitted model, then refitting; stops when the error on held-out commands stops dropping")
+    ap.add_argument("--stabilize", action="store_true",
+                    help="with --iterate: re-track each link in a picture that moves and turns with it as the model predicts, "
+                         "so the tracker sees almost no motion")
     ap.add_argument("--iter-axis-deg", type=float, default=0.5,
                     help="with --iterate: a round that moves any joint axis by more than this still counts as progress")
     ap.add_argument("--iter-pos-pct", type=float, default=0.5,
@@ -168,6 +173,9 @@ def main():
         from selfmodel.sim.feasible import make_feasible
         cmds, feas = make_feasible(robot, cmds, np.random.default_rng(args.seed + 1000), 1 + sum(len(v) for v in sweeps.values()))
         print(f"      impossible poses replaced: {feas}", flush=True)
+    if args.robot and args.frame:
+        robot.frame_cameras(cmds)
+        cams, cam = robot.cams, robot.cam
     if args.moving_only:
         from selfmodel.sim.camera_fx import MotionMask
 
@@ -194,7 +202,7 @@ def main():
 
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
-        setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
+        setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}{'_framed' if args.frame else ''}"
                  f"{f'_cube{args.cube}' if args.cube else ''}"
                  f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_edges{args.edge_mix:g}' if args.edges else ''}{'' if args.allow_impossible else '_feas'}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
@@ -233,10 +241,10 @@ def main():
         if args.iterate:
             n_fit = len(cmds) - int(round(args.holdout_frac * args.random_cmds))  # held-out commands are the last ones
 
-        def fit(tr, vis, w):
+        def fit(tr, vis, w, init=None):
             return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, st, rig_from(cams), rng,
                                       visible=(w if args.weighted else vis)[:, :n_fit],
-                                      estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale)
+                                      estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale, init=init)
 
         n_sweep = 1 + sum(len(v) for v in sweeps.values())  # home and sweeps come first in the schedule
         if n > 1 and n_fit > n_sweep:  # the multi-joint commands check the joint order
@@ -272,10 +280,11 @@ def main():
             rounds = [report(0, model, best, tstats)]
             for r in range(1, args.iterate + 1):
                 t_r = time.time()
-                tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds)
-                m2 = fit(tr2, vis2, w2)
+                tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds, stabilize=args.stabilize)
+                m2 = fit(tr2, vis2, w2, model if args.stabilize and args.rig == "calibrated" else None)
                 h = held_err(m2, tr2, vis2)
                 rounds.append(report(r, m2, h, ts2))
+                np.savez(out / f"tracks_round{r}.npz", tracks=tr2, visible=vis2, weight=w2, commands=cmds)
                 rounds[-1]["seconds"] = time.time() - t_r
                 da, dp = model_change(model, m2)
                 rounds[-1].update(axis_change_deg=da, pos_change_pct=dp)
@@ -292,6 +301,8 @@ def main():
                           f"stop, keep round {r - 1}")
                     break
             tstats["rounds"] = rounds
+            np.savez(out / "tracks_final.npz", tracks=tracks, visible=visible, weight=weight, commands=cmds,
+                     local=robot.local_pts, link=robot.true_link, n_fit=n_fit)
             for trk in session["trks"]:
                 trk.release()
     else:

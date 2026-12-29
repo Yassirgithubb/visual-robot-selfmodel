@@ -225,29 +225,34 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
     --random-cmds 100 --zoom-last 100 --iterate 1 --loss cauchy --f-scale 1.5
 ```
 
-**No robot passes the gate** (4 deg, 2 % on every joint). Joint order and joint types are right on all 11, and the metric scale is within 0.35 %.
+**Four of 11 robots pass the gate** (4 deg, 2 % on every joint) at the setting chosen beforehand, `--f-scale 1.5`, and six at the tighter `--f-scale 0.5`. The first version of the fit passed none. Joint order and joint types are right on all 11. The table shows the worst joint of each robot:
 
-| Robot | Worst axis error | Worst position error | Reach, open loop / with servo (median) |
+| Robot | First fit | Now, `--f-scale 1.5` | Now, `--f-scale 0.5` |
 | --- | --- | --- | --- |
-| UR3 | 4.7 deg | 2.2 % | 1.9 / 0.7 px |
-| xArm6 | 7.2 deg | 2.2 % | 6.9 / 0.9 px |
-| Z1 | 8.5 deg | 1.0 % | 1.8 / 0.6 px |
-| SO-101 | 11.3 deg | 0.6 % | 1.6 / 0.9 px |
-| UR10 | 12.7 deg | 2.9 % | 2.5 / 0.7 px |
-| iiwa 7 | 13.1 deg | 5.0 % | 9.7 / 0.6 px |
-| UR5 | 16.7 deg | 3.2 % | 2.8 / 0.7 px |
-| Panda | 23.6 deg | 3.5 % | 3.9 / 0.8 px |
-| xArm7 | 36.6 deg | 3.0 % | 3.8 / 0.7 px |
-| Kinova | 40.9 deg | 64.9 % | 48.8 / 1.0 px |
-| SO-100 | 63.4 deg | 6.3 % | 0.8 / 0.7 px |
+| SO-100 | 63.4 deg, 6.3 % | **0.8 deg, 0.5 %** | **1.3 deg, 0.6 %** |
+| SO-101 | 11.3 deg, 0.6 % | **2.4 deg, 0.6 %** | **2.1 deg, 0.7 %** |
+| Z1 | 8.5 deg, 1.0 % | **3.0 deg, 0.8 %** | **2.2 deg, 0.8 %** |
+| xArm7 | 36.6 deg, 3.0 % | **2.9 deg, 1.9 %** | **2.4 deg, 1.6 %** |
+| UR3 | 4.7 deg, 2.2 % | 1.5 deg, 2.3 % | **1.2 deg, 1.8 %** |
+| xArm6 | 7.2 deg, 2.2 % | 4.3 deg, 1.9 % | **3.0 deg, 1.8 %** |
+| UR5 | 16.7 deg, 3.2 % | 1.5 deg, 3.1 % | 1.5 deg, 2.9 % |
+| UR10 | 12.7 deg, 2.9 % | 2.5 deg, 2.9 % | 3.2 deg, 3.2 % |
+| Kinova | 40.9 deg, 64.9 % | 5.0 deg, 1.5 % | 4.9 deg, 1.6 % |
+| Panda | 23.6 deg, 3.5 % | 6.3 deg, 2.1 % | 5.5 deg, 2.03 % |
+| iiwa 7 | 13.1 deg, 5.0 % | 4.5 deg, 3.5 % | 5.6 deg, 3.5 % |
 
-- **The base end is good, the wrist is not.** Of the first three joints from the base, 29 of 33 are within 4 deg. On nine robots the worst joint is in the forearm or wrist.
-- **Reaching still works.** Four servo steps bring the tool point to about 1 px or less (median) on every robot.
-- **Plain links are not the main cause.** With `--speckle` the UR5's median track error halves (1.0 to 0.5 px) and its positions pass (1.4 %), but joint 5 is still 14.1 deg off.
-- **The iteration round is unreliable here.** It was kept on 7 robots because the held-out error fell. The worst axis improved on 3 of them and got worse on 4. Held-out pixel error is not a good guide to axis accuracy: a joint near the tip can be wrong and still predict the pixels well.
-- **The Kinova fit itself failed** (11 px residual with normal tracking). The cause is not known yet.
-- **Joint order.** With real tracks the base and shoulder joints came out swapped on the UR5, UR10 and xArm6 (and joints 4 and 5 on the Kinova). `ident/order.py` now fits a draft on the sweeps and keeps the order that best predicts the multi-joint commands.
-- An earlier run at 256 px with 40 random commands and no zoom passed on the SO-101 (3.5 deg, 1.7 %) and failed on the UR5 (52 deg on the last joint). The SO-101 pass did not hold up at the settings above.
+**Read these with care.** There is one recording per robot (seed 0), and the fit was improved while looking at these same recordings, so new recordings may score lower. Count 4 of 11 rather than 6: the tighter setting was compared on the same data. "Now" refits the saved tracks of the first pass on all commands (no `--iterate`); the first fit held out 20 commands and had one `--iterate` round.
+
+What changed in the fit:
+- **An exact solver.** The old iterative one stopped long before the wrist joints had converged.
+- **Every joint starts from its own sweep.** Joints with too few points seen by both cameras used to start from a random guess.
+- **Points can change link.** The structure step puts some points on the wrong link when they are hidden in part of the sweeps. This is what broke the Kinova (17 of 89 points). Each point now goes to the link that explains its tracks best.
+- **Joint order is checked** on the multi-joint commands (`ident/order.py`). It corrects the base and shoulder of the UR5, UR10 and xArm6 and joints 4 and 5 of the Kinova.
+
+What is left:
+- **UR5 and UR10:** only the shoulder position, about 3 %. With `--speckle` the UR5 passes at both settings (3.3 deg, 1.5 % and 2.2 deg, 1.5 %), so better tracking on plain links should help.
+- **Kinova:** only the last joint's axis. **Panda and iiwa 7:** several joints by a small margin.
+- **12 to 27 % of the points used on the arms that miss the gate are still on the wrong link**, mostly one link off. Held-out pixel error rose on several robots for that reason or because harder points are now scored. Dropping points whose link is unclear lowered it but made the axes worse, so they are kept.
 
 Limits of this test: the arms are simulated, gravity and self-collision are off, the robot mask comes from the simulator, and a few UR commands dip up to 9 cm below the table plane. A real run needs a collision check on the commands.
 

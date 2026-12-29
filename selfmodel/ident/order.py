@@ -41,7 +41,7 @@ def refine_order(model: KinematicModel, st: Structure, tracks: np.ndarray, visib
         return order
     vis = np.ones(tracks.shape[:3], bool) if visible is None else np.asarray(visible) > 0
     placed = np.isfinite(model.X0[:, 0]) & (model.point_link > 0)
-    depth = np.array([len(st.chains[max(li, 0)]) for li in model.point_link])
+    depth = np.array([len(model.chains[max(li, 0)]) for li in model.point_link])
 
     moved = {}
     for k, fr in sweeps.items():

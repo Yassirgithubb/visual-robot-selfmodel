@@ -113,3 +113,14 @@ def test_serial_chain_places_a_joint_that_moves_nothing_visible():
     st = discover(tracks, sweeps, home, commands=cmds, serial=True)
     assert st.channel_parent.tolist() == [2, 0, -1]
     assert st.inactive == [1]
+
+
+def test_framing_moves_the_camera_in_until_the_arm_fits(toy):
+    _, _, robot, rng = toy
+    cmds, _, _ = schedule(2, rng, n_random=5)
+    poses = [robot.joint_targets(u) for u in cmds]
+    robot.frame_cameras(cmds)
+    lo, hi = robot._outline_boxes(poses)[0]
+    size = np.array([robot.cam["width"], robot.cam["height"]])
+    assert (lo > 1).all() and (hi < size - 2).all()
+    assert ((hi - lo) / size).max() > 0.85

@@ -262,3 +262,31 @@ Limits of this test: the arms are simulated, gravity and self-collision are off,
 - **Quasi-static commands.** Each command is held until the arm settles. Delays, velocity and torque commands, backlash and coupled joints are phase 4.
 - **Scale.** One camera needs one known length. A calibrated stereo rig gives metres directly.
 - **Serial chains and trees only.** Closed loops and soft robots need the Jacobian-field fallback described in the plan.
+
+## Realistic camera footage (good webcam), 2026-12-29
+
+Simulated camera realism (`--realism low|high`: random lighting and shadows, auto-exposure, flicker, white balance,
+vignetting, defocus, motion blur, sensor noise, grain, JPEG compression). The setup will use a good webcam, so
+`--realism low` is the target. Impossible poses (a link below the floor or through another link) are never commanded.
+
+```bash
+python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 \
+    --realism low --fovy 30 --loss cauchy --f-scale 0.7 --iterate 2 --stabilize      # RTX 3070, 24-34 min per arm
+```
+
+Worst axis error per arm (seeds 0-4), pass = every axis within 4 deg and every position within 2 % of arm length:
+
+| Setup | 0 | 1 | 2 | 3 | 4 | Pass |
+|---|---|---|---|---|---|---|
+| Clean renders, earlier pipeline | 3.0 | 1.6 | 6.6 | 0.9 | 1.8 | 4/5 |
+| Good webcam, normal view, `--iterate 3` | 12.1 | 3.3 | 13.2 | 1.8 | 6.4 | 1/5 |
+| + arm framed larger (`--fovy 30`), impossible poses removed, no iteration | 6.9 | 2.2 | 12.9 | 1.3 | 11.7 | 2/5 |
+| same tracks, `--loss cauchy --f-scale 0.7` | 5.8 | 1.6 | 2.8 | 0.7 | 4.07 | 3/5 |
+| + `--iterate 2 --stabilize` (per-link re-tracking) | **0.38** | **0.73** | **0.43** | **0.31** | **0.48** | **5/5** |
+
+With the final settings every arm also passes the stricter gate (axis under 2 deg, position under 1 %); positions are
+0.15-0.25 % of arm length, tracking error 0.3-0.5 px median (90 % within 1.2-3.9 px). The re-tracking keeps only
+confident points: 21-68 % of points stay visible. The second round never changed an axis by more than 0.05 deg.
+
+Tried and rejected: tracking on moving-pixel edges (`--edges`, see `docs/research/2026-12-29-edges.md`), denoising
+(`--denoise`, 1-2 deg better on the cheap webcam only), slower moves (`--move-s 2`, no gain).

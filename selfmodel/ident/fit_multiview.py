@@ -312,6 +312,15 @@ def solve(pb: MVProblem, xj0: np.ndarray, X00: np.ndarray, max_iter: int = 100, 
     return xj, X0, r[:m].reshape(C, T, P, 2)
 
 
+def solve_graduated(pb: MVProblem, xj: np.ndarray, X0: np.ndarray, loss: str, f_scale: float, **kw):
+    """solve() with the robust scale brought down to f_scale in steps. Started far from the answer, a tight
+    scale ignores most of the good tracks and can settle on a wrong joint; a wide one is pulled by bad tracks."""
+    for f in (16.0, 8.0, 4.0, 2.0, 1.0):
+        if f > 1.5 * f_scale:
+            xj, X0, _ = solve(pb, xj, X0, loss=loss, f_scale=f, max_iter=30, tol=1e-4)
+    return solve(pb, xj, X0, loss=loss, f_scale=f_scale, **kw)
+
+
 def rms_of(r: np.ndarray, weight: np.ndarray) -> float:
     return float(np.sqrt((r ** 2).sum() / max(1.0, 2 * (weight > 0).sum())))
 
@@ -406,8 +415,17 @@ def identify_multiview(tracks: np.ndarray, commands: np.ndarray, sweeps: dict, s
         return MVProblem(tracks[:, :, pts], wgt, commands, types, st.chains, point_link[pts], rig, estimate_rig)
 
     wgt = weight[:, :, moving]
+    # single-joint commands first: an error at the base is not carried on through the joints after it, so the
+    # fit starts closer. Then all commands together.
+    single = np.unique(np.concatenate([[0], *[np.asarray(f, int) for f in sweeps.values()]])).astype(int)
+    if len(single) < T:
+        pb1 = MVProblem(tracks[:, single][:, :, moving], wgt[:, single], commands[single], types, st.chains,
+                        point_link[moving], rig, estimate_rig)
+        xj, X0, r = solve_graduated(pb1, xj, X0, loss, f_scale)
+        if verbose:
+            print(f"  stage B, single-joint commands: rms {rms_of(r, wgt[:, single]):.2f} px")
     pb = problem(moving, wgt)
-    xj, X0, r = solve(pb, xj, X0, loss=loss, f_scale=f_scale)
+    xj, X0, r = solve_graduated(pb, xj, X0, loss, f_scale)
     if verbose:
         print(f"  stage B: rms {rms_of(r, wgt):.2f} px over {C} cameras, {T} frames, {len(moving)} points")
     # bad tracks: drop a point's track in one camera if its error there is far above the rest

@@ -1,4 +1,4 @@
-# Goals (draft, waiting for approval)
+# Goals (targets set 2026-12-29, due Thursday 2026-12-31)
 
 Pass gate used everywhere: every joint axis within 4 deg and every axis position within 2 % of arm length,
 scored against the simulator's true geometry (or the URDF).
@@ -9,7 +9,7 @@ scored against the simulator's true geometry (or the URDF).
 - **Outcome:** someone with two webcams gets a correct kinematic model (URDF) of their arm.
 - **Metric:** arms passing the gate, 5 random 4-joint arms (seeds 0-4), two cameras, realistic footage.
 - **Baseline (2026-12-29):** good webcam 1/5, cheap webcam in a dim room 0/5. Clean renders 4/5.
-- **Target:** good webcam 4/5, cheap webcam 3/5. Date: to agree.
+- **Target:** good webcam 4/5, cheap webcam 3/5, by Thursday 2026-12-31.
 - **Guardrail:** clean renders stay at 4/5 or better; the joint tree and joint types stay right on every arm (5/5 today).
 - **Method:** `python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 --iterate 3 --realism low|high` for S = 0..4, on the 3070.
 
@@ -17,7 +17,7 @@ scored against the simulator's true geometry (or the URDF).
 - **Outcome:** the method holds on the arms people actually own.
 - **Metric:** of the 11 real URDF arms (UR3/5/10, Panda, iiwa, xArm6/7, Jaco, Z1, SO-100, SO-101), how many pass the gate with real tracking.
 - **Baseline (2026-12-29):** 4/11 (saved 512 px tracks refitted with the newest fit, clean renders).
-- **Target:** 8/11 on clean renders, then a first number on realistic footage. Date: to agree.
+- **Target:** 8/11 on clean renders by Thursday 2026-12-31, then a first number on realistic footage.
 - **Guardrail:** tree and joint types right on 11/11.
 - **Method:** the real-robot thread's batch (`run_demo.py --robot NAME ...`, `refit_all.py`).
 

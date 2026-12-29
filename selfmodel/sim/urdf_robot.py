@@ -17,7 +17,7 @@ import mujoco
 import numpy as np
 import trimesh
 
-from .record import SimRobot, random_camera, second_camera
+from .record import SimRobot, look_at_camera, random_camera, second_camera
 from .robot_gen import JointSpec, _fmt
 
 
@@ -361,3 +361,51 @@ class UrdfRobot(SimRobot):
             if best is None or score > best[0]:
                 best = (score, cams)
         self.set_cameras(best[1])
+
+    def frame_cameras(self, commands: np.ndarray, margin: float = 0.05, rounds: int = 10):
+        """Move each camera along its line of sight and turn it until the arm, over a rehearsal of all the
+        commands, just fits the image. A person can do the same with webcams: run the commands once, look at
+        where the arm goes, move the camera closer. Uses only the arm's outline in the image."""
+        poses = [self.joint_targets(np.asarray(u, dtype=float)) for u in commands]
+        cams = [dict(c) for c in self.cams]
+        aim = [c["eye"] + c["R_cw"][2] * c["dist_reach"] * (self.spec.arm_length + self.spec.base_height) for c in cams]
+        best = [None] * len(cams)  # the closest view so far that holds the whole arm
+        for _ in range(rounds):
+            boxes = self._outline_boxes(poses)
+            for c, cam in enumerate(cams):
+                K, half = cam["K"], np.array([cam["width"], cam["height"]]) / 2
+                lo, hi = boxes[c]
+                ray = np.append(((lo + hi) / 2 - K[:2, 2]) / K[0, 0], 1.0) @ cam["R_cw"]
+                dist = np.linalg.norm(aim[c] - cam["eye"])
+                cut = (lo <= 1).any() or (hi >= 2 * half - 2).any()  # part of the arm is outside the image
+                zoom = 1.12 if cut else float(((hi - lo) / 2 / half).max() / (1 - margin))
+                if not cut and best[c] is not None and zoom > 0.97:
+                    continue  # close enough
+                if not cut and (best[c] is None or dist < best[c][0]):
+                    best[c] = (dist, dict(cam))
+                aim[c] = cam["eye"] + ray / np.linalg.norm(ray) * dist
+                eye = aim[c] - ray / np.linalg.norm(ray) * dist * (zoom if zoom > 1 else max(0.5 + 0.5 * zoom, 0.6))
+                R, t, xy = look_at_camera(eye, aim[c])
+                cam.update(eye=eye, R_cw=R, t_cw=t, xyaxes=xy)
+            self.set_cameras([dict(c) for c in cams])
+        self.set_cameras([b[1] if b else dict(c) for b, c in zip(best, cams)])
+        self.reset()
+
+    def _outline_boxes(self, poses: list) -> list:
+        """Per camera: smallest box (lo, hi in pixels) that holds the moving links in every pose."""
+        from ..perception.pipeline import _render
+
+        out = [[np.full(2, np.inf), np.full(2, -np.inf)] for _ in self.cams]
+        moving = np.zeros(self.model.nbody, bool)
+        moving[self.body_ids] = True
+        for q in poses:
+            self.data.qpos[:] = q
+            mujoco.mj_forward(self.model, self.data)
+            for c, box in enumerate(out):
+                seg = _render(self, "seg", c)
+                on = (seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)) & moving[self.model.geom_bodyid[np.clip(seg[..., 0], 0, None)]]
+                y, x = np.nonzero(on)
+                if len(x):
+                    box[0] = np.minimum(box[0], [x.min(), y.min()])
+                    box[1] = np.maximum(box[1], [x.max(), y.max()])
+        return out

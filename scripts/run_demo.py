@@ -19,7 +19,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Headless rendering on Linux; Windows and macOS use MuJoCo's default backend.
-if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", "--seen-points", "--place-camera", "lk", "tapir")):
+if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", "--seen-points", "--place-camera", "--frame", "lk", "tapir")):
     os.environ.setdefault("MUJOCO_GL", "egl")  # must be set before mujoco is imported
 
 from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
@@ -75,6 +75,8 @@ def main():
                     help="with --robot: mount a patterned cube of this side on the last link, m (for arms that end in a bare flange)")
     ap.add_argument("--place-camera", action="store_true",
                     help="with --robot: pick, out of 24 random viewpoints, the one that shows every link best")
+    ap.add_argument("--frame", action="store_true",
+                    help="with --robot: rehearse the commands once and move each camera in until the arm just fits the image")
     ap.add_argument("--speckle", action="store_true", help="with --robot: speckle the links, like the random arms")
     ap.add_argument("--slide-prob", type=float, default=0.0)
     ap.add_argument("--noise", type=float, default=0.5, help="tracking noise, px")
@@ -159,6 +161,9 @@ def main():
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
+    if args.robot and args.frame:
+        robot.frame_cameras(cmds)
+        cams, cam = robot.cams, robot.cam
     if args.moving_only:
         from selfmodel.sim.camera_fx import MotionMask
 
@@ -179,7 +184,7 @@ def main():
 
         size = f"_px{args.size}" if args.tracker == "tapir" else ""
         stereo = f"_cams2a{args.cam_angle:g}" if multi else ""
-        setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}"
+        setup = (f"{'_speckle' if args.speckle else ''}{'_placed' if args.place_camera else ''}{'_framed' if args.frame else ''}"
                  f"{f'_cube{args.cube}' if args.cube else ''}"
                  f"{f'_real{args.realism}' if args.realism != 'none' else ''}{'_gray' if args.gray else ''}{f'_dn{args.denoise:g}' if args.denoise else ''}{'_moving' if args.moving_only else ''}{f'_fov{args.fovy:g}' if args.fovy != 45 else ''}{f'_mv{args.move_s:g}' if args.move_s != 0.8 else ''}")
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"

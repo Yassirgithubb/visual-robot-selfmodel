@@ -25,6 +25,7 @@ if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", 
 from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
 from selfmodel.ident.excite import collect, collect_all, schedule  # noqa: E402
 from selfmodel.ident.export import dh_parameters, to_urdf  # noqa: E402
+from selfmodel.ident.finish import finish, held_out_error, well_seen  # noqa: E402
 from selfmodel.ident.fit import identify  # noqa: E402
 from selfmodel.ident.fit_multiview import identify_multiview  # noqa: E402
 from selfmodel.ident.order import refine_order  # noqa: E402
@@ -208,10 +209,15 @@ def main():
         cache = Path(args.cache) / (f"{run_name}{setup}_j{n}_s{args.slide_prob}_{args.tracker}{size}{stereo}"
                                     f"_p{args.max_points}{'f' if args.fill else ''}{f'z{args.zoom_last}' if args.zoom_last else ''}{'fb' if args.zoom_fallback else ''}{'nofb' if args.no_zoom_fallback else ''}_c{len(cmds)}.npz")
         session = None
-        if cache.exists() and not args.iterate:  # tracking is the slow part; reuse it when only the fit changes
+        if cache.exists() and (args.stabilize or not args.iterate):  # tracking is the slow part; reuse it when only the fit changes
             z = np.load(cache, allow_pickle=True)
             tracks, visible, weight, tstats = z["tracks"], z["visible"], z["weight"], z["stats"].item()
             robot.set_points(z["local"], z["link"])
+            if args.iterate:
+                from selfmodel.perception.pipeline import session_from_tracks
+
+                session = session_from_tracks(robot, cmds, tracks, visible, weight, args.checkpoint, size=args.size,
+                                              move_s=args.move_s)
         else:
             t_track = time.time()
             if multi:
@@ -241,9 +247,9 @@ def main():
         if args.iterate:
             n_fit = len(cmds) - int(round(args.holdout_frac * args.random_cmds))  # held-out commands are the last ones
 
-        def fit(tr, vis, w, init=None):
-            return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, st, rig_from(cams), rng,
-                                      visible=(w if args.weighted else vis)[:, :n_fit],
+        def fit(tr, vis, w, init=None, structure=None):
+            return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, structure or st, rig_from(cams), rng,
+                                      visible=(w if args.weighted or init is not None else vis)[:, :n_fit],
                                       estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale, init=init)
 
         n_sweep = 1 + sum(len(v) for v in sweeps.values())  # home and sweeps come first in the schedule
@@ -259,14 +265,8 @@ def main():
                 raise SystemExit("--iterate needs --cameras 2 --tracker tapir")
             from selfmodel.perception.pipeline import retrack_with_model
 
-            def held_err(m, tr, vis):
-                """Median pixel error on the held-out commands: measurable on a real robot."""
-                e = []
-                for c in range(len(cams)):
-                    pred = m.predict_pixels(cmds[n_fit:], cam=c)
-                    ok = vis[c, n_fit:] & np.isfinite(m.X0[:, 0])[None] & (m.point_link > 0)[None]
-                    e.append(np.linalg.norm(pred - tr[c, n_fit:], axis=-1)[ok])
-                return float(np.median(np.concatenate(e)))
+            def held_err(m, tr, vis):  # measurable on a real robot
+                return held_out_error(m, tr, vis, cmds, n_fit)
 
             def report(r, m, h, ts):
                 g = geometry_errors(m, robot.ground_truth(), st)
@@ -283,6 +283,9 @@ def main():
                 tr2, vis2, w2, ts2 = retrack_with_model(robot, session, model, cmds, stabilize=args.stabilize)
                 m2 = fit(tr2, vis2, w2, model if args.stabilize and args.rig == "calibrated" else None)
                 h = held_err(m2, tr2, vis2)
+                if args.stabilize:  # both models on the same new, exact views: a round can't win by seeing fewer points
+                    sharp = w2 > 0.5
+                    best, h = held_err(model, tr2, sharp), held_err(m2, tr2, sharp)
                 rounds.append(report(r, m2, h, ts2))
                 np.savez(out / f"tracks_round{r}.npz", tracks=tr2, visible=vis2, weight=w2, commands=cmds)
                 rounds[-1]["seconds"] = time.time() - t_r
@@ -301,6 +304,12 @@ def main():
                           f"stop, keep round {r - 1}")
                     break
             tstats["rounds"] = rounds
+            if args.stabilize and args.rig == "calibrated":
+                model, st, tstats["finish"] = finish(
+                    model, st, tracks, visible, weight, cmds, sweeps, n_fit,
+                    fit=lambda s, w, init: fit(tracks, visible, w, init, s),
+                    find_structure=lambda order: discover(tracks, sweeps, home, visible=visible, commands=cmds, order=order))
+            model.well_seen = well_seen(visible, weight)
             np.savez(out / "tracks_final.npz", tracks=tracks, visible=visible, weight=weight, commands=cmds,
                      local=robot.local_pts, link=robot.true_link, n_fit=n_fit)
             for trk in session["trks"]:
@@ -323,7 +332,7 @@ def main():
     dh_err = dh_consistency(model, rng) * s
     print(f"[4/5] exported URDF and DH ({out}); DH vs PoE tool position max diff {1000 * dh_err:.3f} mm")
 
-    hold = holdout_prediction(model, robot, rng)
+    hold, hold_median = holdout_prediction(model, robot, rng)
     reach = reaching(model, robot, rng)
     print("[5/5] evaluation")
 
@@ -336,7 +345,7 @@ def main():
     for r in geo["joints"]:
         print(f"  {r['channel']:>7}  {r['type_true']:>5}/{r['type_est']:<5}     {r['axis_err_deg']:6.2f} deg"
               f"   {r['axis_pos_err_pct']:8.2f} % of arm     {r['gain_err_pct']:6.2f} %")
-    print(f"  held-out prediction RMS: {hold:.2f} px")
+    print(f"  held-out prediction RMS: {hold:.2f} px, median {hold_median:.2f} px")
     print(f"  reaching, open loop:   median {reach['open_loop_px_median']:.2f} px, max {reach['open_loop_px_max']:.2f} px")
     print(f"  reaching, + 4 servo steps: median {reach['closed_loop_px_median']:.2f} px, max {reach['closed_loop_px_max']:.2f} px")
     gate = (geo["tree_correct"] and geo["types_correct"] and geo["max_axis_err_deg"] < 2
@@ -357,7 +366,7 @@ def main():
         print(f"  points moved by each joint, seen in 3 or more commands (per camera): {pts_link}")
     if args.render:
         overlay(robot, model, rng.uniform(-1, 1, n), out / "overlay.png")
-    json.dump(dict(points_per_link=pts_link, seed=args.seed, robot=args.robot, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, reaching=reach,
+    json.dump(dict(points_per_link=pts_link, seed=args.seed, robot=args.robot, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, holdout_median_px=hold_median, reaching=reach,
                    dh_vs_poe_m=dh_err, gate_pass=gate, gate_4_2_pass=gate_4_2, seconds=time.time() - t0),
               open(out / "metrics.json", "w"), indent=2)
 

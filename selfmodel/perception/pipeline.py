@@ -401,6 +401,40 @@ def frame_commands(commands: np.ndarray, frames, fps: int, move_s: float, hold_s
     return np.array(out)
 
 
+FIRST_PASS_WEIGHT = 0.05  # squared-error weight of a first-pass view next to a stabilized one (about 1.5 against 0.3 px)
+
+
+def session_from_tracks(robot, commands: np.ndarray, tracks: np.ndarray, visible: np.ndarray, weight: np.ndarray,
+                        checkpoint: str | None, size: int = 256, fps: int = 20, move_s: float = 0.8,
+                        hold_s: float = 0.5, device: str | None = None) -> dict:
+    """What retrack_with_model(stabilize=True) needs, rebuilt from a saved first pass: only the stops are filmed
+    again, one frame each. Lets a run go on after the first pass without tracking the whole video again.
+    The robot must hold the points of that pass (set_points)."""
+    C, T, P, _ = tracks.shape
+    per_cmd = int(round(move_s * fps)) + int(round(hold_s * fps))
+    settled = [k * per_cmd for k in range(T)]
+    robot.reset()
+    frames, oracle = [[] for _ in range(C)], {}
+    for u, s in zip(commands, settled):
+        robot.command(u)
+        for c in range(C):
+            frames[c].append(robot.render(c).copy())
+        oracle[s] = (robot.data.xpos[robot.body_ids].copy(), robot.data.xmat[robot.body_ids].copy())
+    trks, raw0, qpx = [], [], []
+    for c in range(C):
+        cols = np.flatnonzero(visible[c, 0])
+        q = tracks[c, 0, cols].astype(np.float32)  # the first frame's track is the picked pixel itself
+        trk = TapirTracker(checkpoint, size=size, device=device)
+        trk.start(frames[c][0], q)
+        trk.frames, trk.index = frames[c], list(settled)
+        trks.append(trk)
+        qpx.append(q)
+        conf = np.where(visible[c], np.maximum(weight[c], 0.51), 0.0)
+        raw0.append([cols, {s: (tracks[c, t, cols], conf[t, cols]) for t, s in enumerate(settled)}])
+    return dict(trks=trks, raw0=raw0, settled=settled, window={s: [s] for s in settled}, oracle=oracle,
+                local=robot.local_pts, link=robot.true_link, qpx=qpx, fps=fps, move_s=move_s, hold_s=hold_s)
+
+
 def retrack_with_model(robot, session: dict, model, commands: np.ndarray, fallback: bool = True, min_points: int = 3,
                        stabilize: bool = False):
     """One round of model-guided tracking. The fitted model predicts where every point is in every
@@ -409,19 +443,22 @@ def retrack_with_model(robot, session: dict, model, commands: np.ndarray, fallba
     the images: the model only chooses where to look. Starts from the first pass each round (no drift
     from round to round); with fallback, the first pass is kept where the zoomed pass is unsure.
     stabilize: each link is instead tracked in a picture that moves and turns with it
-    (TapirTracker.track_stabilized), on the last two frames of each stop, without the fallback.
+    (TapirTracker.track_stabilized), on the last frame of each stop: first close up, then, for the points it
+    was unsure of, in a picture 1.6 times wider. Where both are unsure the first pass is kept with weight
+    FIRST_PASS_WEIGHT: it is several times less exact, but it holds joints whose links would hardly be seen.
     Returns tracks, visible, weight, stats like collect_video_tracks_multi."""
     S = session
-    window = {s: w[-2:] for s, w in S["window"].items()} if stabilize else S["window"]
+    window = {s: w[-1:] for s, w in S["window"].items()} if stabilize else S["window"]
     wanted = {f for w in window.values() for f in w}
     C = len(S["trks"])
-    raw = []
+    raw, exacts = [], []
     for c in range(C):
         cols, out = S["raw0"][c]
         idx = sorted(out)
         tr = np.array([out[f][0] for f in idx])
         conf = np.array([out[f][1] for f in idx])
         use = np.array([j for j, f in enumerate(idx) if f in wanted])  # starts with the first frame
+        exact = np.zeros(conf.shape, bool)
         U = frame_commands(commands, idx, S["fps"], S["move_s"], S["hold_s"])
         pred = model.predict_pixels(U, cam=c)[:, cols]
         links = model.point_link[cols]
@@ -431,14 +468,20 @@ def retrack_with_model(robot, session: dict, model, commands: np.ndarray, fallba
             if len(d) < min_points:
                 continue
             if stabilize:
-                z_tr, z_cf = S["trks"][c].track_stabilized(S["qpx"][c][d], pred[np.ix_(use, d)], use)
-                tr[np.ix_(use, d)], conf[np.ix_(use, d)] = z_tr, z_cf
+                a = np.ix_(use, d)
+                for wider in (1.6, 1.0):  # the close-up is written last, so it wins where it is sure
+                    z_tr, z_cf = S["trks"][c].track_stabilized(S["qpx"][c][d], pred[a], use, wider=wider)
+                    sure = z_cf > 0.5
+                    tr[a] = np.where(sure[..., None], z_tr, tr[a])
+                    conf[a] = np.where(sure, z_cf, conf[a])
+                    exact[a] |= sure
                 continue
             z_tr, z_cf = S["trks"][c].track_zoomed(S["qpx"][c][d], pred[:, d], np.ones((len(idx), len(d))))
             sure = (z_cf > 0.5) | (not fallback)
             tr[:, d] = np.where(sure[..., None], z_tr, tr[:, d])
             conf[:, d] = np.where(sure, z_cf, conf[:, d])
         raw.append([cols, {f: (tr[j], conf[j]) for j, f in enumerate(idx)}])
+        exacts.append(exact[use])
     P = len(S["local"])
     T = len(S["settled"])
     tracks = np.zeros((C, T, P, 2))
@@ -446,6 +489,8 @@ def retrack_with_model(robot, session: dict, model, commands: np.ndarray, fallba
     weight = np.zeros((C, T, P))
     for c, (cols, out) in enumerate(raw):
         t_c, v_c, w_c = _settle(out, S["settled"], window)
+        if stabilize:
+            w_c = np.where(v_c, np.where(exacts[c], 1.0, FIRST_PASS_WEIGHT), 0.0)
         tracks[c][:, cols], visible[c][:, cols], weight[c][:, cols] = t_c, v_c, w_c
     stats = _track_stats(robot, raw, tracks, visible, S["oracle"], S["settled"], S["local"], S["link"])
     return tracks, visible, weight, stats

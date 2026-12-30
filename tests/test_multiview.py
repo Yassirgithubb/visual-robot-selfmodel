@@ -76,3 +76,51 @@ def test_wrong_links_and_no_shared_points(seed):
     assert geo["max_axis_err_deg"] < 1 and geo["max_axis_pos_err_pct"] < 1
     assert (model.point_link[wrong] == true[wrong]).mean() > 0.9
     assert model.g.max() < 3 * np.pi
+
+
+def test_finish_corrects_order_and_leaves_out_a_lagging_first_link():
+    """Final tracks where the first link's points show only part of their motion, and a model with two joints swapped."""
+    from selfmodel.ident.finish import finish, reorder
+
+    rng = np.random.default_rng(3)
+    spec = random_arm(rng, 4)
+    cam = random_camera(rng, spec)
+    robot = SimRobot(spec, [cam, second_camera(spec, cam)], rng, noise_px=0.3)
+    cmds, sweeps, home = schedule(4, rng, n_random=30)
+    tracks = collect_all(robot, cmds)
+    true = [int(k) for k in np.argsort(spec.perm)]
+    n_fit = len(cmds) - 8
+    first = np.asarray(robot.true_link) == 1
+    tracks[:, :, first] -= 0.4 * (tracks[:, :, first] - tracks[:, :1, first])
+    weight = np.ones(tracks.shape[:3])
+
+    def find(order):
+        return discover(tracks, sweeps, home, commands=cmds, order=order)
+
+    def fit(st, w, init):
+        return identify_multiview(tracks[:, :n_fit], cmds[:n_fit], sweeps, st, rig_from(robot.cams), rng,
+                                  visible=w[:, :n_fit], loss="linear", outlier_px=1e9, verbose=False, init=init)
+
+    model = fit(find(true), weight, None)
+    before = geometry_errors(model, robot.ground_truth(), find(true))
+    wrong = true[:2] + [true[3], true[2]]
+    model, st, done = finish(reorder(model, wrong), find(wrong), tracks, weight > 0, weight, cmds, sweeps, n_fit,
+                             fit, find, verbose=False)
+    geo = geometry_errors(model, robot.ground_truth(), st)
+    assert done["reordered"] and done["first_link_left_out"] and geo["tree_correct"]
+    assert geo["max_axis_pos_err_pct"] < 0.5 * before["max_axis_pos_err_pct"]
+
+
+def test_tip_is_a_well_seen_point():
+    from selfmodel.ident.export import longest_chain, tip_point_index
+
+    rng, cams, robot = make(0)
+    cmds, sweeps, home = schedule(robot.n, rng, n_random=10)
+    tracks = collect_all(robot, cmds)
+    model = identify_multiview(tracks, cmds, sweeps, discover(tracks, sweeps, home), rig_from(cams), rng, verbose=False)
+    chain = longest_chain(model)
+    stray = tip_point_index(model, chain)
+    model.well_seen = np.arange(len(model.X0)) != stray
+    assert tip_point_index(model, chain) != stray
+    model.well_seen[:] = False  # nothing seen well: better a doubtful tip than none
+    assert tip_point_index(model, chain) == stray

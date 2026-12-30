@@ -6,7 +6,7 @@ scored against the simulator's true geometry (or the URDF).
 ## Project goals, in priority order
 
 ### 1. Learn a robot's geometry from realistic two-camera video and commands alone
-- **Outcome:** someone with two webcams gets a correct kinematic model (URDF) of their arm.
+- **Outcome:** someone with two webcams gets a correct kinematic model of their arm. The model's only output is a URDF file.
 - **Metric:** arms passing the gate, 5 random 4-joint arms (seeds 0-4), two cameras, realistic footage.
 - **Baseline (2026-12-29):** good webcam 1/5 (normal view). Clean renders 4/5. The setup uses a good webcam (user, 2026-12-29), so cheap-webcam footage is no longer a target.
 - **Target:** good webcam 4/5 by Thursday 2026-12-31. **Met 2026-12-29: 5/5** (worst axis 0.31-0.73 deg); confirmed 2026-12-30 on new seeds 5-9: 5/5 (0.11-0.32 deg), with `--fovy 30 --loss cauchy --f-scale 0.7 --iterate 2 --stabilize`.
@@ -21,13 +21,8 @@ scored against the simulator's true geometry (or the URDF).
 - **Guardrail:** tree and joint types right on 11/11.
 - **Method:** the real-robot thread's batch (`run_demo.py --robot NAME ...`, `refit_all.py`).
 
-### 3. Control the robot with the learned model
-- **Outcome:** the learned model can send the arm where it is asked to go.
-- **Metric:** median open-loop reaching error, % of arm length, with the learned model.
-- **Baseline:** unknown for the two-camera, realistic setup. Measuring it is the first task.
-- **Target:** to agree once measured.
-- **Guardrail:** goal 1's pass count.
-- **Method:** the reaching metric printed by `run_demo.py`.
+### 3. (removed 2026-12-30) Control
+The user decided the model's only output is the URDF (2026-12-30). Controlling the arm is left to whatever uses that URDF, so reaching accuracy is no longer a goal.
 
 ### 4. Stay cheap
 - **Outcome:** anyone can reproduce it.

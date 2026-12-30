@@ -1,4 +1,4 @@
-"""End-to-end prototype: random simulated arm -> video tracks + commands -> URDF/DH -> pixel reaching.
+"""End-to-end prototype: random simulated arm -> video tracks + commands -> URDF (the only output).
 
     python scripts/run_demo.py --seed 0 --joints 4
     python scripts/run_demo.py --seed 3 --joints 4 --slide-prob 0.3 --render
@@ -22,9 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", "--seen-points", "--place-camera", "--frame", "lk", "tapir")):
     os.environ.setdefault("MUJOCO_GL", "egl")  # must be set before mujoco is imported
 
-from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
+from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction  # noqa: E402
 from selfmodel.ident.excite import collect, collect_all, schedule  # noqa: E402
-from selfmodel.ident.export import dh_parameters, to_urdf  # noqa: E402
+from selfmodel.ident.export import to_urdf  # noqa: E402
 from selfmodel.ident.finish import finish, held_out_error, well_seen  # noqa: E402
 from selfmodel.ident.fit import identify  # noqa: E402
 from selfmodel.ident.fit_multiview import identify_multiview  # noqa: E402
@@ -323,17 +323,12 @@ def main():
     gt = robot.ground_truth()
     geo = geometry_errors(model, gt, st)
     s = geo["scale"]  # stands in for one known length on a real robot (1 for a calibrated stereo rig)
-    rows, _, _ = dh_parameters(model, scale=s)
+    # the model's one output is the URDF (metrics.json below is simulation scoring only)
     (out / "robot.urdf").write_text(to_urdf(model, scale=s, name=f"identified_{run_name}"))
-    with open(out / "dh.csv", "w") as fh:
-        fh.write("channel,type,theta_rad,d_m,a_m,alpha_rad\n")
-        for r in rows:
-            fh.write(f"{r['channel']},{r['type']},{r['theta']:.6f},{r['d']:.6f},{r['a']:.6f},{r['alpha']:.6f}\n")
     dh_err = dh_consistency(model, rng) * s
-    print(f"[4/5] exported URDF and DH ({out}); DH vs PoE tool position max diff {1000 * dh_err:.3f} mm")
+    print(f"[4/5] exported URDF ({out / 'robot.urdf'}); URDF vs fitted model tool position max diff {1000 * dh_err:.3f} mm")
 
     hold, hold_median = holdout_prediction(model, robot, rng)
-    reach = reaching(model, robot, rng)
     print("[5/5] evaluation")
 
     print(f"\n  tree correct: {geo['tree_correct']}   joint types correct: {geo['types_correct']}   "
@@ -346,11 +341,9 @@ def main():
         print(f"  {r['channel']:>7}  {r['type_true']:>5}/{r['type_est']:<5}     {r['axis_err_deg']:6.2f} deg"
               f"   {r['axis_pos_err_pct']:8.2f} % of arm     {r['gain_err_pct']:6.2f} %")
     print(f"  held-out prediction RMS: {hold:.2f} px, median {hold_median:.2f} px")
-    print(f"  reaching, open loop:   median {reach['open_loop_px_median']:.2f} px, max {reach['open_loop_px_max']:.2f} px")
-    print(f"  reaching, + 4 servo steps: median {reach['closed_loop_px_median']:.2f} px, max {reach['closed_loop_px_max']:.2f} px")
     gate = (geo["tree_correct"] and geo["types_correct"] and geo["max_axis_err_deg"] < 2
-            and geo["max_axis_pos_err_pct"] < 1 and reach["open_loop_px_median"] < 5)
-    print(f"  phase-2 gate (axis < 2 deg, position < 1%, reach < 5 px): {'PASS' if gate else 'FAIL'}")
+            and geo["max_axis_pos_err_pct"] < 1)
+    print(f"  phase-2 gate (axis < 2 deg, position < 1%): {'PASS' if gate else 'FAIL'}")
 
     gate_4_2 = (geo["tree_correct"] and geo["types_correct"] and geo["max_axis_err_deg"] < 4
                 and geo["max_axis_pos_err_pct"] < 2)
@@ -366,7 +359,7 @@ def main():
         print(f"  points moved by each joint, seen in 3 or more commands (per camera): {pts_link}")
     if args.render:
         overlay(robot, model, rng.uniform(-1, 1, n), out / "overlay.png")
-    json.dump(dict(points_per_link=pts_link, seed=args.seed, robot=args.robot, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, holdout_median_px=hold_median, reaching=reach,
+    json.dump(dict(points_per_link=pts_link, seed=args.seed, robot=args.robot, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, holdout_median_px=hold_median,
                    dh_vs_poe_m=dh_err, gate_pass=gate, gate_4_2_pass=gate_4_2, seconds=time.time() - t0),
               open(out / "metrics.json", "w"), indent=2)
 

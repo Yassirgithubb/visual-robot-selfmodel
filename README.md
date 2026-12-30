@@ -297,3 +297,6 @@ worst axis 0.20, 0.27, 0.30, 0.32, 0.11 deg; worst position 0.26, 0.32, 0.19, 0.
 joint tree, order and types right on all; tracking 0.46-0.59 px median, 90 % within 1.5-2.2 px; 26-38 min per arm
 (GPU shared). Guardrail (points each joint moves, seen in 3 or more commands): lowest 52, every joint above 10.
 So 10 of 10 random arms pass on good-webcam footage.
+
+**Output.** The model's only output is `robot.urdf` (user decision, 2026-12-30). In simulation `run_demo.py` also writes
+`metrics.json`, which scores that URDF against the true geometry and is not part of the output.

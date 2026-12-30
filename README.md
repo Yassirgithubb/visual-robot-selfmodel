@@ -271,7 +271,7 @@ vignetting, defocus, motion blur, sensor noise, grain, JPEG compression). The se
 
 ```bash
 python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 \
-    --realism low --fovy 30 --loss cauchy --f-scale 0.7 --iterate 2 --stabilize      # RTX 3070, 24-34 min per arm
+    --realism low --fovy 30 --loss cauchy --f-scale 0.7 --iterate 1 --stabilize      # RTX 3070, about 25-30 min per arm
 ```
 
 Worst axis error per arm (seeds 0-4), pass = every axis within 4 deg and every position within 2 % of arm length:
@@ -286,7 +286,7 @@ Worst axis error per arm (seeds 0-4), pass = every axis within 4 deg and every p
 
 With the final settings every arm also passes the stricter gate (axis under 2 deg, position under 1 %); positions are
 0.15-0.25 % of arm length, tracking error 0.3-0.5 px median (90 % within 1.2-3.9 px). The re-tracking keeps only
-confident points: 21-68 % of points stay visible. The second round never changed an axis by more than 0.05 deg.
+confident points: 21-68 % of points stay visible. The second round never changed an axis by more than 0.05 deg, so `--iterate 1` is the recommended setting.
 
 Tried and rejected: tracking on moving-pixel edges (`--edges`, see `docs/research/2026-12-29-edges.md`), denoising
 (`--denoise`, 1-2 deg better on the cheap webcam only), slower moves (`--move-s 2`, no gain).

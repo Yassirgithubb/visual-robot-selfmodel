@@ -41,9 +41,12 @@ def longest_chain(model: KinematicModel) -> list:
 
 
 def tip_point_index(model: KinematicModel, chain: list) -> int:
-    """Tracked point on the leaf link farthest from the leaf joint axis."""
+    """Tracked point on the leaf link farthest from the leaf joint axis. Only among model.well_seen, if any:
+    the farthest point is otherwise easily a stray one."""
     leaf = chain[-1]
     ok = np.array([l > 0 and not np.isnan(model.X0[i, 0]) for i, l in enumerate(model.point_link)])
+    if model.well_seen is not None and (ok & model.well_seen).any():
+        ok = ok & model.well_seen
     # Points on the leaf link; if it has none (e.g. a joint spinning a link about its own
     # long axis barely moves its surface), fall back to the closest link up the chain.
     for j in chain[::-1]:

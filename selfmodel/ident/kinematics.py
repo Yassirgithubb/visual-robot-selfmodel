@@ -95,6 +95,7 @@ class KinematicModel:
     channel_parent: np.ndarray
     rig: list | None = None  # several cameras: per camera K, R, t relative to camera 0 (None = one camera)
     metric: bool = False  # True when a calibrated stereo rig fixed the scale (units are metres)
+    well_seen: np.ndarray | None = None  # [P] points good enough to stand for the arm's tip (None = all)
 
     def predict_points(self, u: np.ndarray) -> np.ndarray:
         t = lambda a: torch.as_tensor(np.asarray(a, dtype=float))

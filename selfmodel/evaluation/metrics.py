@@ -51,8 +51,8 @@ def geometry_errors(model, gt, structure) -> dict:
     )
 
 
-def holdout_prediction(model, robot, rng, n: int = 20) -> float:
-    """RMS pixel error of predicted vs actual points on commands not used for fitting."""
+def holdout_prediction(model, robot, rng, n: int = 20) -> tuple:
+    """RMS and median pixel error of predicted vs actual points on commands not used for fitting."""
     m = model.point_link > 0
     errs = []
     for _ in range(n):
@@ -61,7 +61,8 @@ def holdout_prediction(model, robot, rng, n: int = 20) -> float:
         obs = robot.observe(noise=False)
         pred = model.predict_pixels(u)[0]
         errs.append(((pred[m] - obs[m]) ** 2).sum(-1))
-    return float(np.sqrt(np.mean(np.concatenate(errs))))
+    e2 = np.concatenate(errs)
+    return float(np.sqrt(np.mean(e2))), float(np.sqrt(np.median(e2)))
 
 
 def dh_consistency(model, rng, n: int = 20) -> float:

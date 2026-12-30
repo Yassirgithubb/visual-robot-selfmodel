@@ -23,7 +23,7 @@ def run(robot, seed, args):
     if robot:
         cmd += ["--robot", robot]
     p = subprocess.run(cmd, env=env, capture_output=True, text=True)
-    f = Path(args.out) / (f"{robot}_seed{seed}" if robot else f"seed{seed}") / "metrics.json"
+    f = Path(args.out) / (f"{robot}_seed{seed}" if robot else f"seed{seed}") / "eval" / "metrics.json"
     if p.returncode != 0 or not f.exists():
         return f"{robot or ''} {seed}", None, p.stderr[-2000:]
     return f"{robot or ''} {seed}", json.loads(f.read_text()), ""

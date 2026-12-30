@@ -24,7 +24,7 @@ if sys.platform.startswith("linux") and any(a in sys.argv for a in ("--render", 
 
 from selfmodel.evaluation.metrics import dh_consistency, geometry_errors, holdout_prediction, reaching  # noqa: E402
 from selfmodel.ident.excite import collect, collect_all, schedule  # noqa: E402
-from selfmodel.ident.export import dh_parameters, to_urdf  # noqa: E402
+from selfmodel.ident.export import to_urdf  # noqa: E402
 from selfmodel.ident.fit import identify  # noqa: E402
 from selfmodel.ident.fit_multiview import identify_multiview  # noqa: E402
 from selfmodel.ident.order import refine_order  # noqa: E402
@@ -166,6 +166,8 @@ def main():
     run_name = f"{args.robot}_seed{args.seed}" if args.robot else f"seed{args.seed}"
     out = Path(args.out) / run_name
     out.mkdir(parents=True, exist_ok=True)
+    ev = out / "eval"  # scoring and debugging files; the model's output is out/robot.urdf alone
+    ev.mkdir(exist_ok=True)
 
     t0 = time.time()
     cmds, sweeps, home = schedule(n, rng, n_random=args.random_cmds)
@@ -284,7 +286,7 @@ def main():
                 m2 = fit(tr2, vis2, w2, model if args.stabilize and args.rig == "calibrated" else None)
                 h = held_err(m2, tr2, vis2)
                 rounds.append(report(r, m2, h, ts2))
-                np.savez(out / f"tracks_round{r}.npz", tracks=tr2, visible=vis2, weight=w2, commands=cmds)
+                np.savez(ev / f"tracks_round{r}.npz", tracks=tr2, visible=vis2, weight=w2, commands=cmds)
                 rounds[-1]["seconds"] = time.time() - t_r
                 da, dp = model_change(model, m2)
                 rounds[-1].update(axis_change_deg=da, pos_change_pct=dp)
@@ -301,7 +303,7 @@ def main():
                           f"stop, keep round {r - 1}")
                     break
             tstats["rounds"] = rounds
-            np.savez(out / "tracks_final.npz", tracks=tracks, visible=visible, weight=weight, commands=cmds,
+            np.savez(ev / "tracks_final.npz", tracks=tracks, visible=visible, weight=weight, commands=cmds,
                      local=robot.local_pts, link=robot.true_link, n_fit=n_fit)
             for trk in session["trks"]:
                 trk.release()
@@ -314,14 +316,9 @@ def main():
     gt = robot.ground_truth()
     geo = geometry_errors(model, gt, st)
     s = geo["scale"]  # stands in for one known length on a real robot (1 for a calibrated stereo rig)
-    rows, _, _ = dh_parameters(model, scale=s)
-    (out / "robot.urdf").write_text(to_urdf(model, scale=s, name=f"identified_{run_name}"))
-    with open(out / "dh.csv", "w") as fh:
-        fh.write("channel,type,theta_rad,d_m,a_m,alpha_rad\n")
-        for r in rows:
-            fh.write(f"{r['channel']},{r['type']},{r['theta']:.6f},{r['d']:.6f},{r['a']:.6f},{r['alpha']:.6f}\n")
+    (out / "robot.urdf").write_text(to_urdf(model, scale=s, name=f"identified_{run_name}"))  # the model's only output
     dh_err = dh_consistency(model, rng) * s
-    print(f"[4/5] exported URDF and DH ({out}); DH vs PoE tool position max diff {1000 * dh_err:.3f} mm")
+    print(f"[4/5] exported URDF ({out / 'robot.urdf'}); DH vs PoE tool position max diff {1000 * dh_err:.3f} mm")
 
     hold = holdout_prediction(model, robot, rng)
     reach = reaching(model, robot, rng)
@@ -356,10 +353,10 @@ def main():
         pts_link = [[int((vis3[c][:, lk >= k].sum(0) >= 3).sum()) for k in range(1, n + 1)] for c in range(len(vis3))]
         print(f"  points moved by each joint, seen in 3 or more commands (per camera): {pts_link}")
     if args.render:
-        overlay(robot, model, rng.uniform(-1, 1, n), out / "overlay.png")
+        overlay(robot, model, rng.uniform(-1, 1, n), ev / "overlay.png")
     json.dump(dict(points_per_link=pts_link, seed=args.seed, robot=args.robot, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, reaching=reach,
                    dh_vs_poe_m=dh_err, gate_pass=gate, gate_4_2_pass=gate_4_2, seconds=time.time() - t0),
-              open(out / "metrics.json", "w"), indent=2)
+              open(ev / "metrics.json", "w"), indent=2)
 
 
 if __name__ == "__main__":

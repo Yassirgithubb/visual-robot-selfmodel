@@ -290,3 +290,9 @@ confident points: 21-68 % of points stay visible. The second round never changed
 
 Tried and rejected: tracking on moving-pixel edges (`--edges`, see `docs/research/2026-12-29-edges.md`), denoising
 (`--denoise`, 1-2 deg better on the cheap webcam only), slower moves (`--move-s 2`, no gain).
+
+Confirmation on five new arms nothing was tuned on (seeds 5-9, `--iterate 1`, same settings otherwise), 2026-12-30:
+worst axis 0.20, 0.27, 0.30, 0.32, 0.11 deg; worst position 0.26, 0.32, 0.19, 0.36, 0.27 % of arm; 5/5 pass both gates,
+joint tree, order and types right on all; tracking 0.46-0.59 px median, 90 % within 1.5-2.2 px; 26-38 min per arm
+(GPU shared). Guardrail (points each joint moves, seen in 3 or more commands): lowest 52, every joint above 10.
+So 10 of 10 random arms pass on good-webcam footage.

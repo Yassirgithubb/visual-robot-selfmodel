@@ -9,7 +9,7 @@ scored against the simulator's true geometry (or the URDF).
 - **Outcome:** someone with two webcams gets a correct kinematic model (URDF) of their arm.
 - **Metric:** arms passing the gate, 5 random 4-joint arms (seeds 0-4), two cameras, realistic footage.
 - **Baseline (2026-12-29):** good webcam 1/5 (normal view). Clean renders 4/5. The setup uses a good webcam (user, 2026-12-29), so cheap-webcam footage is no longer a target.
-- **Target:** good webcam 4/5 by Thursday 2026-12-31. **Met 2026-12-29: 5/5** (worst axis 0.31-0.73 deg), with `--fovy 30 --loss cauchy --f-scale 0.7 --iterate 2 --stabilize`.
+- **Target:** good webcam 4/5 by Thursday 2026-12-31. **Met 2026-12-29: 5/5** (worst axis 0.31-0.73 deg); confirmed 2026-12-30 on new seeds 5-9: 5/5 (0.11-0.32 deg), with `--fovy 30 --loss cauchy --f-scale 0.7 --iterate 2 --stabilize`.
 - **Guardrail:** clean renders stay at 4/5 or better; the joint tree and joint types stay right on every arm (5/5 today).
 - **Method:** `python scripts/run_demo.py --seed S --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 --realism low --fovy 30` (impossible poses removed by default) for S = 0..4, on the 3070.
 

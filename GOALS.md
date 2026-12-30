@@ -17,7 +17,7 @@ scored against the simulator's true geometry (or the URDF).
 - **Outcome:** the method holds on the arms people actually own.
 - **Metric:** of the 11 real URDF arms (UR3/5/10, Panda, iiwa, xArm6/7, Jaco, Z1, SO-100, SO-101), how many pass the gate with real tracking.
 - **Baseline (2026-12-29):** 4/11 (saved 512 px tracks refitted with the newest fit, clean renders).
-- **Target:** 8/11 on clean renders by Thursday 2026-12-31, then a first number on realistic footage.
+- **Target:** 8/11 on clean renders by Thursday 2026-12-31, then a first number on realistic footage. **Met 2026-12-30: 9/11** on clean renders (seed 0; Kinova and iiwa 7 fail; tree and types right on 11/11). See the README on claude/project-thread-05f465.
 - **Guardrail:** tree and joint types right on 11/11.
 - **Method:** the real-robot thread's batch (`run_demo.py --robot NAME ...`, `refit_all.py`).
 

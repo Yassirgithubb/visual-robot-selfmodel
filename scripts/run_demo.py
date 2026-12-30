@@ -249,7 +249,7 @@ def main():
 
         def fit(tr, vis, w, init=None, structure=None):
             return identify_multiview(tr[:, :n_fit], cmds[:n_fit], sweeps, structure or st, rig_from(cams), rng,
-                                      visible=(w if args.weighted or init is not None else vis)[:, :n_fit],
+                                      visible=None if vis is None else (w if args.weighted or init is not None else vis)[:, :n_fit],
                                       estimate_rig=args.rig == "estimate", loss=args.loss, f_scale=args.f_scale, init=init)
 
         n_sweep = 1 + sum(len(v) for v in sweeps.values())  # home and sweeps come first in the schedule

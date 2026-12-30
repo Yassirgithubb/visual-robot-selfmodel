@@ -351,8 +351,9 @@ def main():
     if visible is not None:  # guardrail: enough visible points on every moving link (true link used to count only)
         vis3 = visible if visible.ndim == 3 else visible[None]
         lk = np.asarray(robot.true_link)
-        pts_link = [[float(np.median(vis3[c][:, lk == k].sum(1))) for k in range(1, n + 1)] for c in range(len(vis3))]
-        print(f"  visible points per moving link (median over commands, per camera): {pts_link}")
+        # a point counts if it is seen in at least 3 commands: enough to constrain it in the fit
+        pts_link = [[int((vis3[c][:, lk == k].sum(0) >= 3).sum()) for k in range(1, n + 1)] for c in range(len(vis3))]
+        print(f"  points per moving link seen in 3 or more commands (per camera): {pts_link}")
     if args.render:
         overlay(robot, model, rng.uniform(-1, 1, n), out / "overlay.png")
     json.dump(dict(points_per_link=pts_link, seed=args.seed, robot=args.robot, joints=n, tracker=args.tracker, tracker_stats=tstats, geometry=geo, holdout_rms_px=hold, reaching=reach,

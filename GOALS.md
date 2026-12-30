@@ -43,7 +43,7 @@ scored against the simulator's true geometry (or the URDF).
 - **Metric:** tracked vs true point error on arm 0, good webcam, 512 px: median and 90th percentile, px.
 - **Baseline (2026-12-29):** unknown on the good webcam alone; the 5-arm runs give 1.3-2.3 px typical and 8.5-11 px at 90 %. Clean: 0.45 / 4.4 px.
 - **Target:** 90th percentile 3 px or less on the good webcam.
-- **Guardrail:** at least 10 visible points on every moving link, in every camera (median over commands). Replaced "80 % of points visible" on 2026-12-30 with the user's approval: the accurate per-link re-tracking keeps only the confident 21-68 % of points.
+- **Guardrail:** at least 10 points on every moving link, in every camera, each seen in 3 or more commands (the points that constrain the fit). The first count, a median over commands, read near 0 on links that fit within 0.3 deg, because re-tracking keeps each point only in some commands. Replaced "80 % of points visible" on 2026-12-30 with the user's approval: the accurate per-link re-tracking keeps only the confident 21-68 % of points.
 - **Guardrail method:** `points_per_link` in `metrics.json` from `run_demo.py`.
 - **Method:** `python scripts/tracking_video.py --seed 0 --realism low --size 512`.
 

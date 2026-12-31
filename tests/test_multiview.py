@@ -78,8 +78,9 @@ def test_wrong_links_and_no_shared_points(seed):
     assert model.g.max() < 3 * np.pi
 
 
-def test_finish_corrects_order_and_leaves_out_a_lagging_first_link():
-    """Final tracks where the first link's points show only part of their motion, and a model with two joints swapped."""
+@pytest.mark.parametrize("lagging", [1, 3])
+def test_finish_corrects_order_and_leaves_out_a_lagging_link(lagging):
+    """Final tracks where one link's points show only part of their motion, and a model with two joints swapped."""
     from selfmodel.ident.finish import finish, reorder
 
     rng = np.random.default_rng(3)
@@ -90,8 +91,9 @@ def test_finish_corrects_order_and_leaves_out_a_lagging_first_link():
     tracks = collect_all(robot, cmds)
     true = [int(k) for k in np.argsort(spec.perm)]
     n_fit = len(cmds) - 8
-    first = np.asarray(robot.true_link) == 1
-    tracks[:, :, first] -= 0.4 * (tracks[:, :, first] - tracks[:, :1, first])
+    lag = np.flatnonzero(np.asarray(robot.true_link) == lagging)
+    own = np.asarray(sweeps[true[lagging - 1]])  # they lag in their own joint's sweep
+    tracks[:, own[:, None], lag] -= 0.5 * (tracks[:, own[:, None], lag] - tracks[:, :1, lag])
     weight = np.ones(tracks.shape[:3])
 
     def find(order):
@@ -107,7 +109,7 @@ def test_finish_corrects_order_and_leaves_out_a_lagging_first_link():
     model, st, done = finish(reorder(model, wrong), find(wrong), tracks, weight > 0, weight, cmds, sweeps, n_fit,
                              fit, find, verbose=False)
     geo = geometry_errors(model, robot.ground_truth(), st)
-    assert done["reordered"] and done["first_link_left_out"] and geo["tree_correct"]
+    assert done["reordered"] and lagging in done["links_left_out"] and geo["tree_correct"]
     assert geo["max_axis_pos_err_pct"] < 0.5 * before["max_axis_pos_err_pct"]
 
 

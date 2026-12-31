@@ -3,9 +3,11 @@
 Both use tracks and commands only:
 - the joint order is checked again. The first check runs on the first tracking pass, where few points may move
   clearly with both joints of a pair;
-- the model is refitted without the points on the first link. That link is often a smooth cylinder turning about its
-  own axis: the tracker then follows only part of its motion, always short in the same direction, which pulls the first
-  joint aside. The refit is kept only if it predicts the held-out commands better.
+- links whose points pull their joint aside are left out. A link that is a smooth cylinder turning about its own axis
+  (the iiwa's first and fifth, the Panda's fifth) looks almost still: the tracker follows 10 to 60 % of its motion,
+  always short. The links after it show the same joint properly. So the model is refitted without one link at a time;
+  the best refit is kept if it predicts the held-out commands clearly better, and then the rest are tried again.
+  The last link always stays: nothing after it could show its joint.
 """
 
 from __future__ import annotations
@@ -52,7 +54,7 @@ def finish(model: KinematicModel, st: Structure, tracks: np.ndarray, visible: np
     if not sharp[:, n_fit:].any():
         sharp = visible
     n_sweep = 1 + sum(len(v) for v in sweeps.values())
-    done = dict(reordered=False, first_link_left_out=False)
+    done = dict(reordered=False, links_left_out=[])
     now = _chain(st)
     order = refine_order(model, st, tracks, visible, commands, sweeps, range(n_sweep, n_fit), verbose=verbose)
     if order != now:
@@ -60,21 +62,32 @@ def finish(model: KinematicModel, st: Structure, tracks: np.ndarray, visible: np
         model = fit(st, weight, reorder(model, order))
         done["reordered"] = True
 
-    depth = np.array([len(c) for c in model.chains])
-    first = (model.point_link > 0) & (depth[np.maximum(model.point_link, 0)] == 1)
-    rest = (model.point_link > 0) & ~first
-    if first.any() and rest.any() and n_fit < len(commands):
-        m2 = fit(st, np.where(first, 0.0, weight), model)
-        m2.point_link[first] = -1
-        both = rest & (m2.point_link > 0) & np.isfinite(model.X0[:, 0]) & np.isfinite(m2.X0[:, 0])
-        a, b = (held_out_error(m, tracks, sharp, commands, n_fit, both) for m in (model, m2))
-        done.update(heldout_px=a, heldout_px_without_first_link=b)
-        if b < (1 - min_drop) * a:
-            model = m2
-            done["first_link_left_out"] = True
+    done["heldout_px"] = []
+    weight = weight.copy()
+    while n_fit < len(commands):
+        depth = np.array([len(c) for c in model.chains])[np.maximum(model.point_link, 0)]
+        placed = (model.point_link > 0) & np.isfinite(model.X0[:, 0])
+        best = None
+        for d in range(1, len(order)):
+            out = placed & (depth == d)
+            if not out.any() or not (placed & (depth > d)).any():
+                continue
+            w = np.where(out, 0.0, weight)
+            m2 = fit(st, w, model)
+            m2.point_link[out] = -1
+            both = placed & ~out & (m2.point_link > 0) & np.isfinite(m2.X0[:, 0])  # compared on the same points
+            a, b = (held_out_error(m, tracks, sharp, commands, n_fit, both) for m in (model, m2))
+            if verbose:
+                print(f"  without the {int(out.sum())} points on link {d}: held-out {a:.2f} -> {b:.2f} px")
+            if b < (1 - min_drop) * a and (best is None or b / a < best[0]):
+                best = (b / a, d, m2, w, a, b)
+        if best is None:
+            break
+        _, d, model, weight, a, b = best
+        done["links_left_out"].append(d)
+        done["heldout_px"].append([a, b])
         if verbose:
-            print(f"  without the {int(first.sum())} points on the first link: held-out {a:.2f} -> {b:.2f} px, "
-                  f"{'kept' if done['first_link_left_out'] else 'not kept'}")
+            print(f"  link {d} left out")
     return model, st, done
 
 

@@ -227,7 +227,7 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
 
 `--cube 0.08` on the UR arms, the iiwa and the xArms, none on the others.
 
-**10 of 10 robots pass the gate** (4 deg, 2 % on every joint, and the right joint order and types) in the first recording with the robots' true shapes (`--seed 3`, 2026-12-31). The Z1 is still to be recorded. The command and settings are the same for all. Worst joint of each robot, and the typical distance between the hands of our URDF and the published one at the same joint angles (`scripts/compare_urdf.py`; bases laid on each other, 500 poses inside the range the robot moved in):
+**11 of 11 robots pass the gate** (4 deg, 2 % on every joint, and the right joint order and types) in the first recording with the robots' true shapes (`--seed 3`, 2026-12-31). The command and settings are the same for all. Worst joint of each robot, and the typical distance between the hands of our URDF and the published one at the same joint angles (`scripts/compare_urdf.py`; bases laid on each other, 500 poses inside the range the robot moved in):
 
 | Robot | First pass | After re-tracking | Final | Links left out | Hand gap |
 | --- | --- | --- | --- | --- | --- |
@@ -240,9 +240,10 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
 | xArm7 | 1.60 deg, 1.98 % | 0.74 deg, 1.11 % | 0.74 deg, 1.11 % | none | 2.3 mm |
 | Kinova | 0.61 deg, 1.24 % | 0.79 deg, 1.00 % | 0.74 deg, 0.87 % | 3, 2 | 3.2 mm |
 | Panda | 2.65 deg, 1.94 % | 2.12 deg, 0.82 % | 2.12 deg, 0.82 % | none | 3.5 mm |
+| Z1 | 4.02 deg, 1.65 % | 2.35 deg, 0.90 % | 2.35 deg, 0.90 % | none | 3.8 mm |
 | UR5 | 1.04 deg, 2.28 % | 0.64 deg, 1.54 % | 0.64 deg, 1.54 % | none | 4.3 mm |
 
-Over all 61 joints the axis angle is off by 0.22 deg (median; 90 % are within 0.64, the worst is 2.0), the axis position by 1.5 mm (4.0, 7.2) and the length between joints by 1.1 mm (3.8, 7.0). Our URDF has the joints only, not the meshes, masses or true joint limits.
+Over all 67 joints the axis angle is off by 0.22 deg (median; 90 % are within 0.68, the worst is 2.4), the axis position by 1.5 mm (3.8, 7.2) and the length between joints by 1.4 mm (3.8, 7.0). Our URDF has the joints only, not the meshes, masses or true joint limits.
 
 **Read this with care.** It is one recording per robot, on clean renders with a known camera calibration, and the method was developed on some of these same robots.
 
@@ -250,8 +251,8 @@ Over all 61 joints the axis angle is off by 0.22 deg (median; 90 % are within 0.
 
 What made the difference:
 - **The fit.** An exact solver, a start for every joint from its own sweep, and points that can move to the link that explains them best (0 to 4 of 11 on the same recordings).
-- **Stabilized re-tracking (`--iterate N --stabilize`).** TAPIR reports 1 to 5 % less motion than there is, alike for all points of a link, which shifts the axes. After a first fit, each link is tracked again in a picture that moves, turns and scales with it as the model predicts, so the error is a few percent of a small number. In the recording above it lowered the worst position error on all 10 robots; the worst axis got worse on two (SO-100, Kinova).
-- **Leaving out links that mislead (`ident/finish.py`).** A smooth round link turning about its own axis looks almost still, so its points pull its joint aside. The model is refitted without one link at a time, and a link stays out if that predicts held-out commands at least 3 % better. It acted on 5 of the 10 robots and improved the worst axis and position on all 5. All 10 would have passed without it too.
+- **Stabilized re-tracking (`--iterate N --stabilize`).** TAPIR reports 1 to 5 % less motion than there is, alike for all points of a link, which shifts the axes. After a first fit, each link is tracked again in a picture that moves, turns and scales with it as the model predicts, so the error is a few percent of a small number. In the recording above it lowered the worst position error on all 11 robots; the worst axis got worse on two (SO-100, Kinova).
+- **Leaving out links that mislead (`ident/finish.py`).** A smooth round link turning about its own axis looks almost still, so its points pull its joint aside. The model is refitted without one link at a time, and a link stays out if that predicts held-out commands at least 3 % better. It acted on 5 of the 11 robots and improved the worst axis and position on all 5. All 11 would have passed without it too.
 - **Two picture sizes.** Close-ups alone lost most views of the outer links (the UR5's wrist went from 3.0 to 9.5 deg). A wider picture fills in, and the first pass stays at low weight where both are unsure.
 - **Cameras closer (`--frame`)**, so that the arm fills the image over all its commands. Tested alone at low resolution it was a mixed result.
 

@@ -49,6 +49,16 @@ def test_simulated_pose_matches_urdf(toy):
         assert np.allclose(robot.data.xmat[robot.body_ids[b]].reshape(3, 3), T[:3, :3], atol=1e-6)
 
 
+def test_links_are_drawn_where_the_urdf_puts_them(toy):
+    arm, _, robot, _ = toy
+    robot.check_shapes(arm)
+    g = np.flatnonzero(robot.model.geom_bodyid == robot.body_ids[2])[0]
+    robot.model.geom_pos[g] += [0.01, 0, 0]
+    robot.reset()
+    with pytest.raises(RuntimeError, match="link 2"):
+        robot.check_shapes(arm)
+
+
 def test_commands_stay_inside_joint_limits(toy):
     arm, spec, _, _ = toy
     for js, (lo, hi) in zip(spec.joints, arm.limits[1:]):

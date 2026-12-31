@@ -227,6 +227,12 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
 
 `--cube 0.08` on the UR arms and the iiwa, `--cube 0.06` on the xArms (8 cm hits the forearm), none on the others.
 
+> **These recordings showed misplaced link surfaces (found 2026-12-31).** On the PC's MuJoCo 3.1.6, a setting of ours
+> drew every link's surface 7 to 21 cm away from where the URDF puts it, on all 11 robots. The joints themselves were in
+> the right place and each surface moved rigidly with its link, so the errors below are real measurements, but of robots
+> that look different from the real ones. The impossible-pose check used the same shapes. Fixed, and the simulator now
+> stops if a link is drawn in the wrong place; all 11 robots are being recorded again.
+
 **9, 8 and 9 of 11 robots pass the gate in three recordings** (4 deg, 2 % on every joint, and the right joint order and types): 26 of 33 in all. The command and settings are the same for all robots; each recording (`--seed 0`, `1`, `2`) has its own cameras, movement ranges and commands. Between the second and the third a last step was added (`ident/finish.py`): the joint order is checked again on the final tracks, and the first link's points are left out if that predicts held-out commands better. It had nothing to correct in the third recording, so it is not confirmed on new data yet. On the saved first two recordings it would have fixed the UR10 and the iiwa 7. Worst joint of each robot after re-tracking:
 
 | Robot | Recording 1 | Recording 2 | Recording 3 | Passes |

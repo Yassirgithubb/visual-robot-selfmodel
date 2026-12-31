@@ -22,9 +22,11 @@ from .robot_gen import JointSpec, _fmt
 
 
 CUBE_RGB = np.array([0.9, 0.6, 0.2])
-# MuJoCo before 3.2 asks for shell inertia on the geom, later versions on the mesh.
-_OLD_SHELL = tuple(int(v) for v in mujoco.__version__.split(".")[:2]) < (3, 2)
-_MESH_SHELL, _GEOM_SHELL = ("", ' shellinertia="true"') if _OLD_SHELL else (' inertia="shell"', "")
+# Thin or open meshes have no volume to compute an inertia from; MuJoCo 3.2 and later can be told to treat them as
+# shells. Before 3.2 leave it out: every body has its own <inertial> anyway, and shellinertia="true" on the geom made
+# those versions draw the mesh up to 20 cm away from its place (all recordings of 28 to 31 December 2026).
+_OLD = tuple(int(v) for v in mujoco.__version__.split(".")[:2]) < (3, 2)
+_MESH_SHELL = "" if _OLD else ' inertia="shell"'
 
 
 @dataclass
@@ -244,7 +246,7 @@ def _mjcf(arm: UrdfArm, cams: list, names: list, textured: bool) -> tuple[str, d
                 files[f"{name}_{s}.stl"] = trimesh.Trimesh(m.vertices, m.faces[start:start + 150000]).export(file_type="stl")
                 assets.append(f'<mesh name="{name}_{s}" file="{name}_{s}.stl"{_MESH_SHELL}/>')
                 look = f'material="{name}"' if pattern else f'rgba="{_fmt(c)} 1"'
-                geoms.append(f'<geom type="mesh" mesh="{name}_{s}" {look} contype="0" conaffinity="0" mass="0"{_GEOM_SHELL}/>')
+                geoms.append(f'<geom type="mesh" mesh="{name}_{s}" {look} contype="0" conaffinity="0" mass="0"/>')
             if pattern:
                 assets.append(f'<texture name="{name}" type="cube" builtin="flat" mark="random" random="0.4" '
                               f'rgb1="{_fmt(c)}" markrgb="{_fmt(0.35 * np.array(c) + 0.1)}" width="32" height="32"/>')
@@ -325,6 +327,23 @@ class UrdfRobot(SimRobot):
         self.true_link = np.repeat(np.arange(self.n + 1), points_per_link)
         self.body_ids = [mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, f"link{b}") for b in range(self.n + 1)]
         self.reset()
+        self.check_shapes(arm)
+
+    def check_shapes(self, arm: UrdfArm, tol: float = 1e-4):
+        """Stop if the simulator does not draw every link where the URDF puts it (it depends on the MuJoCo version)."""
+        m, d = self.model, self.data
+        for b, body in enumerate(self.body_ids):
+            v = []
+            for g in np.flatnonzero((m.geom_bodyid == body) & (m.geom_type == mujoco.mjtGeom.mjGEOM_MESH)):
+                i = m.geom_dataid[g]
+                x = m.mesh_vert[m.mesh_vertadr[i]:m.mesh_vertadr[i] + m.mesh_vertnum[i]]
+                x = x @ d.geom_xmat[g].reshape(3, 3).T + d.geom_xpos[g]
+                v.append((x - d.xpos[body]) @ d.xmat[body].reshape(3, 3))
+            if v:
+                v, w = np.concatenate(v), np.concatenate([x.vertices for x, _ in arm.meshes[b]])
+                off = max(np.abs(v.min(0) - w.min(0)).max(), np.abs(v.max(0) - w.max(0)).max())
+                if off > tol:
+                    raise RuntimeError(f"link {b} of {self.spec.name} is drawn {1000 * off:.1f} mm from where its URDF puts it")
 
     def set_cameras(self, cams: list):
         """Move the cameras (same number, image size and field of view)."""

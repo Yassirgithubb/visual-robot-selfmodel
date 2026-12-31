@@ -57,7 +57,8 @@ def _move(chain, q, x):
     return x
 
 
-def compare(name: str, seed: int, ours: list, n_poses: int = 500) -> dict:
+def lay_over(name: str, seed: int, ours: list) -> dict:
+    """The published chain and ours in the published base frame, at the pose of command 0 of this run."""
     arm, d = load_arm(name, ROBOTS_DIR)
     spec = make_spec(name, arm, d.home, np.random.default_rng(seed))  # the pose at command 0 and the ranges of this run
     T = arm.fk([js.offset for js in spec.joints])
@@ -89,19 +90,27 @@ def compare(name: str, seed: int, ours: list, n_poses: int = 500) -> dict:
     x = least_squares(res, x0, loss="soft_l1", f_scale=0.005).x
     pp, aa = lines(x)
     foot = pp + ((P - pp) * aa).sum(1)[:, None] * aa
+    placed = {c: (c, by_ch[c][1], foot[i], aa[i]) for i, c in enumerate(ch)}
+    return dict(arm=arm, spec=spec, ch=ch, published=true, ours=[placed[j[0]] for j in ours], hand=hand)  # each base to tip
+
+
+def compare(name: str, seed: int, ours: list, n_poses: int = 500) -> dict:
+    L = lay_over(name, seed, ours)
+    spec, ch, true, mine, hand = L["spec"], L["ch"], L["published"], L["ours"], L["hand"]
+    by_ch = {j[0]: j for j in mine}
+    P, A = np.array([j[2] for j in true]), np.array([j[3] for j in true])
+    foot, aa = np.array([by_ch[c][2] for c in ch]), np.array([by_ch[c][3] for c in ch])
     axis = np.degrees(np.arccos(np.clip((A * aa).sum(1), -1, 1)))
     offset = 1000 * np.linalg.norm(P - foot, axis=1)
     ends, feet = np.vstack([P, hand]), np.vstack([foot, hand])
     lt, lo = (1000 * np.linalg.norm(np.diff(e, axis=0), axis=1) for e in (ends, feet))
 
-    placed = {c: (c, by_ch[c][1], pp[i], aa[i]) for i, c in enumerate(ch)}
-    mine = [placed[j[0]] for j in ours]  # in our order along the arm
     rng, gap = np.random.default_rng(0), []
     for _ in range(n_poses):
         q = {c: rng.uniform(-1, 1) * spec.joints[i].gain for i, c in enumerate(ch)}
         gap.append(np.linalg.norm(_move(true, [q[c] for c in ch], hand) - _move(mine, [q[j[0]] for j in mine], hand)))
     gap = 1000 * np.array(gap)
-    return dict(robot=name, seed=seed, arm_mm=1000 * spec.arm_length, joints_ours=len(ours), joints_published=n,
+    return dict(robot=name, seed=seed, arm_mm=1000 * spec.arm_length, joints_ours=len(ours), joints_published=spec.n_joints,
                 types_right=[j[1] for j in true] == [by_ch[c][1] for c in ch], order_right=[j[0] for j in ours] == ch,
                 axis_deg=axis.tolist(), offset_mm=offset.tolist(), length_published_mm=lt.tolist(),
                 length_ours_mm=lo.tolist(), hand_gap_mm_median=float(np.median(gap)),

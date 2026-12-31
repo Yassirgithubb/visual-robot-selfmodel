@@ -1,71 +1,121 @@
 # visual-robot-selfmodel
 
-This project learns a robot's kinematic model from video and the commands sent to it. The model gives the kinematic tree, joint types, joint axes, link geometry, command gains and camera focal length. It is exported as a **URDF** and a **DH table**, and the robot can then reach a pixel target using that model.
+**Film a robot arm with two cameras, send it commands, and get its URDF.**
 
-This is the first prototype (roadmap phases 0 and 2). It uses a simulated arm in MuJoCo, one RGB camera and *oracle* point tracks: points sampled on the links, projected with pixel noise, with occlusion ignored. It runs on a laptop CPU. There are no neural networks and no GPU.
+The method is never told the robot's drawing, its link lengths, or which motor drives which joint. It works those out from the video and the commands alone, and writes them to one URDF file.
 
-![tracked points (green) vs identified model (red) on a held-out command](docs/overlay_seed0.png)
+![The recovered URDF drawn over the published one on 11 robot models](docs/images/urdf_vs_published.png)
+
+*Green: the published URDF. Orange: ours, recovered from simulated video. The robots are rendered for this figure and are not frames from the recorded video.*
+
+## Results so far
+
+| Test | Video | Arms that pass | Worst joint axis | Worst joint position |
+| --- | --- | --- | --- | --- |
+| 11 real robot models | clean, simulated | **11 of 11** | 2.35° | 1.54 % of arm length |
+| 10 random 4-joint arms | good webcam, simulated | **10 of 10** | 0.73° | 0.36 % of arm length |
+
+An arm passes when its joint order and joint types are right, **every** joint axis is within 4°, and **every** axis position is within 2 % of the arm's length. One bad joint fails the arm.
+
+> **No real camera has been used yet.** The 11 robots are published URDF models filmed in the MuJoCo simulator, once each, with a known camera calibration. Some of them were also used while developing the method.
+
+### 11 real robot models
+
+![Worst joint axis and position error for each of the 11 robots, all inside the limits](docs/images/results_robots.png)
+
+At the same joint angles, the hand of our URDF is typically 0.5 to 4.3 mm away from the hand of the published one, on arms 49 to 176 cm long. Over all 67 joints, the median error is 0.22° for the axis and 1.5 mm for its position.
+
+<details>
+<summary>Numbers for each robot</summary>
+
+| Robot | Worst axis | Worst position | Typical hand gap |
+| --- | --- | --- | --- |
+| SO-101 | 0.43° | 0.48 % | 0.5 mm |
+| SO-100 | 0.71° | 0.27 % | 0.6 mm |
+| xArm6 | 0.84° | 0.39 % | 1.2 mm |
+| UR3 | 0.32° | 0.61 % | 1.3 mm |
+| UR10 | 0.87° | 0.49 % | 1.7 mm |
+| KUKA iiwa 7 | 0.70° | 0.59 % | 2.2 mm |
+| xArm7 | 0.74° | 1.11 % | 2.3 mm |
+| Kinova Jaco | 0.74° | 0.87 % | 3.2 mm |
+| Franka Panda | 2.12° | 0.82 % | 3.5 mm |
+| Unitree Z1 | 2.35° | 0.90 % | 3.8 mm |
+| UR5 | 0.64° | 1.54 % | 4.3 mm |
+
+The hand gap is the median over 500 random poses. The picture at the top was computed in a separate run, so a value there can differ by 0.1 mm.
+
+</details>
+
+### Random arms on webcam-like video
+
+The simulator can add what a good webcam adds: noise, blur, flicker, changing exposure and JPEG compression. The arm is also framed larger.
+
+![The same arm in clean video and in simulated good-webcam video](docs/images/webcam_footage.png)
+
+The first try passed 1 arm of 5. Following each link a second time, guided by the first fit, brought that to 5 of 5. Five new arms that the method was never tuned on then passed too.
+
+![Worst joint axis of each random arm at each stage of the method](docs/images/results_webcam.png)
+
+*Each dot is one arm. In the first row, one arm is inside the axis limit but fails on position.*
 
 ## How it works
 
-1. **Excite.** Send the home command, then sweep one command channel at a time, then 40 random command vectors (65 frames in total for a 4-joint arm).
-2. **Discover structure** (`ident/structure.py`). For each point, record which channels move it. Points with the same set of channels form one rigid link. Nested sets give the tree, so the code learns which channel drives which joint, and in what order.
-3. **Fit** (`ident/fit.py`). The model is Product-of-Exponentials (PoE) kinematics in the camera frame (`ident/kinematics.py`). The fit runs in two stages:
-   - Stage A fits each channel's sweep on its own. This decides between revolute and prismatic and gives starting values.
-   - Stage B runs one bundle adjustment (scipy `least_squares`, with Jacobians from `torch.func.jacfwd`). It fits all screw axes, command gains, focal length and point depths at once.
-4. **Export** (`ident/export.py`). This writes standard DH parameters along the longest chain, plus a tool frame and a URDF.
-5. **Control** (`control/reach.py`). Open-loop inverse kinematics finds the commands that put the tool point on a target pixel. An optional damped visual-servo loop then corrects the remaining error.
+![Points tracked on a moving arm in both cameras](docs/images/tracking.gif)
 
-Gauges and assumptions:
-- World frame = camera frame.
-- Square pixels, with the principal point at the image centre.
-- Monocular video gives **geometry only up to one global scale**. Evaluation sets that scale from ground truth, which stands in for the one known length you would measure on a real robot.
+*First tracking pass on simulated webcam video, seen by both cameras. Dots are tracked points and white crosses are their true positions.*
 
-## Results (oracle tracks, 0.5 px noise, 640x480 camera)
+1. **Move.** Send one command at a time, then 100 random mixes.
+2. **Track.** Pick up to 150 spots per camera and follow them with [BootsTAPIR](https://github.com/google-deepmind/tapnet), DeepMind's point tracker. This is the only neural network, and it is used as published.
+3. **Group.** Points that react to the same commands sit on the same link. This also gives the order of the joints.
+4. **Go to 3D.** The two views together give each point's position in metres.
+5. **Fit.** Find each joint's type, axis and gain from how its points move, voting out bad tracks. Then refine everything together against both videos (bundle adjustment).
+6. **Track again.** Follow each link in a close-up that moves with it, as the first fit predicts, and fit again.
+7. **Write the URDF.**
 
-| Benchmark | Arms passing gate | Typical axis error | Typical axis position error | Held-out prediction | Reaching (open loop, median) |
-| --- | --- | --- | --- | --- | --- |
-| 4 revolute joints, seeds 0-7 | 8 / 8 | 0.2-1.1 deg | 0.06-0.8 % of arm | 0.6-0.8 px | 0.1-1.0 px |
-| 4 joints, 30 % prismatic, seeds 0-11 | 11 / 12 | 0.2-1.1 deg | 0.1-1.4 % | 0.6-0.8 px | 0.1-1.0 px |
-| 6 joints, 20 % prismatic, seeds 0-7 | 7 / 8 | 0.2-1.4 deg | 0.07-1.3 % | 0.6-0.8 px | 0.1-0.7 px |
+![Three steps on the SO-101: grouping points, voting out bad tracks, finding joint axes](docs/images/method_so101.png)
 
-Gate (roadmap phase 2): correct tree and joint types, axis error < 2 deg, axis position error < 1 % of arm length, and median reach error < 5 px.
+*The SO-101 after the first tracking pass, before the second one improves it.*
 
-The two failures came from axis position errors of 1.3-1.4 %. Every other metric passed on those arms. Rerunning the 4-joint failure (seed 3) with 100 random commands instead of 40 brings it to 0.34 % and a pass. Tree structure and joint types were correct on all 28 arms.
+**Why two cameras?** One camera cannot see motion along its own line of sight, so depth has to be guessed. With two, a spot seen in camera 1 must lie on a known line in camera 2, and where the two lines of sight cross is its position in 3D.
 
-Runtime is about 35-45 s per 4-joint arm and 80-140 s per 6-joint arm on one CPU core.
+![One spot on the gripper seen by both cameras](docs/images/two_cameras.png)
 
-## Run
+## Try it
+
+> The code on `main` is the first prototype: one camera and simulated point positions. The two-camera version behind the results above is on the [`claude/stereo-rig`](https://github.com/Yassirgithubb/visual-robot-selfmodel/tree/claude/stereo-rig) branch.
 
 ```bash
+git clone -b claude/stereo-rig https://github.com/Yassirgithubb/visual-robot-selfmodel
+cd visual-robot-selfmodel
 pip install -r requirements.txt
-python scripts/run_demo.py --seed 0 --joints 4                      # one arm, prints the metrics
-python scripts/run_demo.py --seed 3 --slide-prob 0.3 --render       # with an overlay image (needs EGL)
-python scripts/benchmark.py --seeds 0-11 --slide-prob 0.3 --workers 4
-python -m pytest -q
+
+# quick check on a CPU: two cameras, simulated point positions
+python scripts/run_demo.py --seed 0 --cameras 2
+
+# with the real tracker (GPU; tested on an RTX 3070 with 8 GB)
+pip install -r requirements-tapir.txt && pip install --no-deps git+https://github.com/google-deepmind/tapnet
+bash scripts/get_tapir_checkpoint.sh
+python scripts/run_demo.py --seed 0 --cameras 2 --tracker tapir --random-cmds 100 --size 512 --zoom-last 100 \
+    --realism low --fovy 30 --loss cauchy --f-scale 0.7 --iterate 1 --stabilize      # about 25-40 min
+
+# a real robot model
+bash scripts/get_robots.sh        # downloads about 210 MB of URDFs and meshes
+python scripts/run_demo.py --robot so101 --seed 3 --cameras 2 --place-camera --frame --tracker tapir --size 512 \
+    --random-cmds 100 --zoom-last 100 --iterate 4 --stabilize --loss cauchy --f-scale 1.5
 ```
 
-Each run writes `outputs/seed<N>/robot.urdf`, `dh.csv` and `metrics.json`. Example outputs are in `docs/`.
+Each run writes `robot.urdf`. In simulation it also writes `metrics.json`, which scores that URDF against the true robot. See an [example URDF](docs/example_robot_seed0.urdf).
 
-## Layout
+## Limits and next steps
 
-```
-selfmodel/sim/robot_gen.py      random serial arm -> MJCF, hidden command model (gain, offset, channel shuffle)
-selfmodel/sim/record.py         MuJoCo robot + camera, oracle point tracks, ground truth
-selfmodel/ident/excite.py       excitation schedule, data collection
-selfmodel/ident/structure.py    links and kinematic tree from sweeps
-selfmodel/ident/kinematics.py   PoE kinematics in torch
-selfmodel/ident/fit.py          stage A per-channel fits, stage B bundle adjustment
-selfmodel/ident/export.py       DH and URDF export
-selfmodel/control/reach.py      pixel-target IK and visual servoing
-selfmodel/evaluation/metrics.py scoring against ground truth
-scripts/run_demo.py             end-to-end demo
-scripts/benchmark.py            many random arms in parallel
-```
+- **Next test:** the 11 robot models on webcam-like video. After that, a real arm filmed with two webcams.
+- **What the simulator still provides:** the robot's outline in the picture, the camera calibration, and the matching of points between the two cameras. A real setup has to replace these.
+- **The last link needs visible texture.** On arms that end in a bare flange, the tests mount an 8 cm patterned cube.
+- **The URDF holds the joints only.** It has no meshes, masses or true joint limits.
+- **Slow moves only.** The arm settles after each command, so delays, backlash and coupled joints are not modelled.
 
-## Known limits and next steps
+All benchmarks, settings and ideas that did not work are in the [detailed results log](docs/results.md).
 
-- **Oracle tracks.** The next phase swaps in a frozen point tracker (CoTracker family) and segmenter (SAM 2 family) on rendered video. It also has to handle occlusion and track drift. The fit already uses a robust `soft_l1` loss.
-- **Quasi-static commands.** Each command is held until the arm settles. Delays, velocity and torque commands, backlash and coupled joints are phase 4.
-- **Scale.** Scale needs one known length, a depth camera or a second view.
-- **Serial chains and trees only.** Closed loops and soft robots need the Jacobian-field fallback described in the plan.
+## Credits
+
+Built with [MuJoCo](https://github.com/google-deepmind/mujoco) and [TAPIR / BootsTAPIR](https://github.com/google-deepmind/tapnet). The robot models come from [example-robot-data](https://github.com/Gepetto/example-robot-data) and [PyBullet](https://github.com/bulletphysics/bullet3). They are downloaded by a script, not stored here, and each keeps its own licence.

@@ -17,7 +17,7 @@ scored against the simulator's true geometry (or the URDF).
 - **Outcome:** the method holds on the arms people actually own.
 - **Metric:** of the 11 real URDF arms (UR3/5/10, Panda, iiwa, xArm6/7, Jaco, Z1, SO-100, SO-101), how many pass the gate with real tracking.
 - **Baseline (2026-12-29):** 4/11 (saved 512 px tracks refitted with the newest fit, clean renders).
-- **Target:** 8/11 on clean renders by Thursday 2026-12-31, then a first number on realistic footage. **Being re-measured (2026-12-31):** the earlier 9/11, 8/11 and 9/11 were recorded with link meshes drawn 7-21 cm from where the URDF puts them (joints were right). Fixed in 623400e; all 11 are being recorded again.
+- **Target:** 8/11 on clean renders by Thursday 2026-12-31, then a first number on realistic footage. **Met 2026-12-31: 11/11** on clean renders with the true link shapes (seed 3, commit 0173a25; worst axis 2.35 deg, worst position 1.54 %). Earlier counts (9, 8, 9) were on misplaced shapes.
 - **Guardrail:** tree and joint types right on 11/11.
 - **Method:** the real-robot thread's batch (`run_demo.py --robot NAME ...`, `refit_all.py`).
 

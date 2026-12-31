@@ -84,6 +84,22 @@ def test_tool_cube_sits_past_the_tip(toy):
     assert np.isclose(np.abs(np.concatenate([m.vertices for m, _ in arm.meshes[-1]])[:, 1]).max(), y0 + 0.08)
 
 
+def test_tool_cube_goes_on_the_free_end_not_into_the_arm(toy):
+    """A flange drawn behind its own origin, as on the xArms: the cube belongs at the origin, away from the link before."""
+    import trimesh
+
+    arm, _, _, _ = toy
+    w = arm.axis[-1]
+    P = arm.pose[-1]
+    flange = trimesh.creation.box([0.06, 0.028, 0.06])  # the joint axis is y
+    before = trimesh.creation.box([0.06, 0.1, 0.06])
+    arm.meshes[-1] = [(flange.apply_translation(-0.014 * w), np.ones(3))]
+    arm.meshes[-2] = [(before.apply_translation(-0.078 * w).apply_transform(P), np.ones(3))]
+    arm.add_tool_cube(0.08)
+    y = arm.meshes[-1][-1][0].vertices @ w
+    assert np.isclose(y.min(), 0) and np.isclose(y.max(), 0.08)
+
+
 def test_moving_the_camera_moves_the_rendered_camera(toy):
     _, _, robot, rng = toy
     cam = random_camera(rng, robot.spec)

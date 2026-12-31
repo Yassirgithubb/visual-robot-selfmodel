@@ -225,7 +225,7 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
     --random-cmds 100 --zoom-last 100 --iterate 4 --stabilize --loss cauchy --f-scale 1.5
 ```
 
-`--cube 0.08` on the UR arms and the iiwa, `--cube 0.06` on the xArms (8 cm hits the forearm), none on the others.
+`--cube 0.08` on the UR arms, the iiwa and the xArms, none on the others. (The recordings below had a 6 cm cube on the xArms.)
 
 > **These recordings showed misplaced link surfaces (found 2026-12-31).** On the PC's MuJoCo 3.1.6, a setting of ours
 > drew every link's surface 7 to 21 cm away from where the URDF puts it, on all 11 robots. The joints themselves were in

@@ -219,9 +219,12 @@ class UrdfArm:
         v = np.concatenate([m.vertices for m, _ in self.meshes[-1]])
         w = self.axis[-1]
         along = v @ w
-        end = along.max() if along.max() >= -along.min() else along.min()
+        # the free end is the one that faces away from the link before it (turning the joint does not change this)
+        before = np.concatenate([m.vertices for m, _ in self.meshes[-2]]).mean(0)
+        away = 1.0 if (v.mean(0) - self.pose[-1][:3, :3].T @ (before - self.pose[-1][:3, 3])) @ w > 0 else -1.0
+        end = along.max() if away > 0 else along.min()
         T = trimesh.geometry.align_vectors([0, 0, 1], w)
-        T[:3, 3] = w * (end + np.sign(end) * side / 2)
+        T[:3, 3] = w * (end + away * side / 2)
         self.meshes[-1].append((trimesh.creation.box([side] * 3).apply_transform(T), CUBE_RGB))
 
     def tip(self) -> np.ndarray:

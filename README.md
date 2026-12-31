@@ -227,29 +227,47 @@ python scripts/run_demo.py --robot ur5 --cube 0.08 --seed 0 --cameras 2 --place-
 
 `--cube 0.08` on the UR arms and the iiwa, `--cube 0.06` on the xArms (8 cm hits the forearm), none on the others.
 
-**9 of 11 robots pass the gate in the first recording and 8 of 11 in the second** (4 deg, 2 % on every joint, and the right joint order and types): 17 of 22 in all. The command and settings are the same for all. The second recording (`--seed 1`) has new cameras, movement ranges and commands, and nothing was tuned between the two. Worst joint of each robot after re-tracking:
+**9, 8 and 9 of 11 robots pass the gate in three recordings** (4 deg, 2 % on every joint, and the right joint order and types): 26 of 33 in all. The command and settings are the same for all robots; each recording (`--seed 0`, `1`, `2`) has its own cameras, movement ranges and commands. Between the second and the third a last step was added (`ident/finish.py`): the joint order is checked again on the final tracks, and the first link's points are left out if that predicts held-out commands better. It had nothing to correct in the third recording, so it is not confirmed on new data yet. On the saved first two recordings it would have fixed the UR10 and the iiwa 7. Worst joint of each robot after re-tracking:
 
-| Robot | Recording 1 | Recording 2 | Passes |
-| --- | --- | --- | --- |
-| SO-100 | 0.64 deg, 0.33 % | 0.29 deg, 0.33 % | both |
-| SO-101 | 0.49 deg, 0.23 % | 0.94 deg, 0.29 % | both |
-| UR3 | 1.26 deg, 0.65 % | 0.79 deg, 0.35 % | both |
-| UR5 | 2.29 deg, 1.59 % | 1.63 deg, 0.58 % | both |
-| xArm6 | 1.46 deg, 1.53 % | 2.55 deg, 1.62 % | both |
-| xArm7 | 1.51 deg, 1.26 % | 1.46 deg, 0.94 % | both |
-| Z1 | 2.96 deg, 0.65 % | 1.33 deg, 0.53 % | both |
-| UR10 | 2.10 deg, 0.90 % | 1.54 deg, 0.72 %, **joints 5 and 6 swapped** | first only |
-| Panda | 3.85 deg, 1.03 % | **4.17 deg**, 1.07 % (joint 5) | first only |
-| Kinova | **5.00 deg**, 0.84 % (joint 6) | 3.21 deg, 0.81 % | second only |
-| iiwa 7 | 1.92 deg, **2.58 %** (joint 1) | 2.05 deg, **3.25 %** (joint 1) | neither |
+| Robot | Recording 1 | Recording 2 | Recording 3 | Passes |
+| --- | --- | --- | --- | --- |
+| SO-100 | 0.64 deg, 0.33 % | 0.29 deg, 0.33 % | 0.68 deg, 0.27 % | 3 of 3 |
+| SO-101 | 0.49 deg, 0.23 % | 0.94 deg, 0.29 % | 0.85 deg, 0.24 % | 3 of 3 |
+| UR3 | 1.26 deg, 0.65 % | 0.79 deg, 0.35 % | 0.24 deg, 0.58 % | 3 of 3 |
+| UR5 | 2.29 deg, 1.59 % | 1.63 deg, 0.58 % | 1.07 deg, 1.39 % | 3 of 3 |
+| xArm6 | 1.46 deg, 1.53 % | 2.55 deg, 1.62 % | 2.92 deg, 1.29 % | 3 of 3 |
+| xArm7 | 1.51 deg, 1.26 % | 1.46 deg, 0.94 % | 1.64 deg, 1.24 % | 3 of 3 |
+| Z1 | 2.96 deg, 0.65 % | 1.33 deg, 0.53 % | 1.22 deg, 0.45 % | 3 of 3 |
+| UR10 | 2.10 deg, 0.90 % | 1.54 deg, 0.72 %, **joints 5 and 6 swapped** | 1.49 deg, 0.55 % | 2 of 3 |
+| Panda | 3.85 deg, 1.03 % | **4.17 deg**, 1.07 % (joint 5) | **10.99 deg**, 1.27 % (joint 5) | 1 of 3 |
+| Kinova | **5.00 deg**, 0.84 % (joint 6) | 3.21 deg, 0.81 % | 3.91 deg, 0.54 % | 2 of 3 |
+| iiwa 7 | 1.92 deg, **2.58 %** (joint 1) | 2.05 deg, **3.25 %** (joint 1) | **4.54 deg, 2.87 %** (joint 5) | 0 of 3 |
 
-Joint types are right in all 22 results and joint order in 21.
+Joint types are right in all 33 results and joint order in 32.
 
-**Read this with care.** These are clean renders with a known camera calibration. The method was developed on some of these same robots (UR5, SO-101, Kinova). The Panda and the Kinova sit near the 4 deg limit, so whether they pass depends on the recording. In the second recording the UR3 passes but misses its targets by 11 px (median) in the reaching test, against under 1 px for the others; the cause is not known yet. Earlier versions passed 0 and then 4 of 11, on other recordings: the cameras were further away, and some commands put the arm through the floor or through itself.
+**Read this with care.** These are clean renders with a known camera calibration. The method was developed on some of these same robots (UR5, SO-101, Kinova). The Panda (joint 5) and the Kinova (joint 6) are weak on one joint near the wrist, and whether they pass depends on the recording. The iiwa 7 fails every time, on joint 1 or joint 5. On the Panda in recording 3, re-tracking lowered the held-out pixel error (3.26 to 1.68 px) while joint 5 got worse (8.5 to 11.0 deg), so pixel error alone does not catch it. Earlier versions passed 0 and then 4 of 11, on other recordings: the cameras were further away, and some commands put the arm through the floor or through itself.
+
+**Against the published URDFs** (`scripts/compare_urdf.py`): our base is laid on the published one, then both URDFs get the same joint angles, inside the range the robot moved in. Typical distance between the two hands (median over 500 poses), mm:
+
+| Robot | Arm length | Recording 1 | Recording 2 | Recording 3 |
+| --- | --- | --- | --- | --- |
+| SO-100 | 529 | 0.8 | 0.3 | 1.0 |
+| SO-101 | 490 | 0.8 | 0.7 | 0.9 |
+| UR3 | 851 | 1.9 | 1.1 | 1.5 |
+| UR5 | 1245 | 6.8 | 4.0 | 5.0 |
+| UR10 | 1757 | 5.7 | 9.4 | 3.4 |
+| xArm6 | 819 | 3.9 | 6.4 | 3.6 |
+| xArm7 | 875 | 5.8 | 2.9 | 4.2 |
+| Z1 | 942 | 3.0 | 2.3 | 2.1 |
+| Panda | 1103 | 8.5 | 4.5 | 23.8 |
+| Kinova | 1137 | 4.9 | 4.1 | 4.3 |
+| iiwa 7 | 1159 | 5.2 | 10.3 | 5.9 |
+
+The UR10 in recording 2 has two joints swapped; the Panda in recording 3 has the bad joint 5. Over the 67 joints of recording 3, the axis angle is off by 0.33 deg (median; 90 % are within 1.7), the axis position by 1.9 mm (5.5) and the length between joints by 1.5 mm (5.7). Our URDF has the joints only, not the meshes, masses or true joint limits.
 
 What made the difference:
 - **The fit.** An exact solver, a start for every joint from its own sweep, and points that can move to the link that explains them best (0 to 4 of 11 on the same recordings).
-- **Stabilized re-tracking (`--iterate N --stabilize`).** TAPIR reports 1 to 5 % less motion than there is, alike for all points of a link, which shifts the axes. After a first fit, each link is tracked again in a picture that moves, turns and scales with it as the model predicts, so the error is a few percent of a small number. It lowered the worst position error in all 22 results. The worst axis got worse in four of them (Kinova, UR10 and SO-100 in recording 1, SO-101 in recording 2).
+- **Stabilized re-tracking (`--iterate N --stabilize`).** TAPIR reports 1 to 5 % less motion than there is, alike for all points of a link, which shifts the axes. After a first fit, each link is tracked again in a picture that moves, turns and scales with it as the model predicts, so the error is a few percent of a small number. It lowered the worst position error in all 33 results. The worst axis got worse in seven of them.
 - **Two picture sizes.** Close-ups alone lost most views of the outer links (the UR5's wrist went from 3.0 to 9.5 deg). A wider picture fills in, and the first pass stays at low weight where both are unsure.
 - **Cameras closer (`--frame`)**, so that the arm fills the image over all its commands. Tested alone at low resolution it was a mixed result.
 
